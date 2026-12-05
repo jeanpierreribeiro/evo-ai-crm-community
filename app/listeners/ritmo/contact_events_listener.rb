@@ -1,11 +1,7 @@
 # frozen_string_literal: true
 
-require 'digest'
-
 module Ritmo
   class ContactEventsListener
-    UUID_NAMESPACE = '6ba7b810-9dad-11d1-80b4-00c04fd430c8'
-
     def contact_created(data)
       identify(data, :contact_created)
     end
@@ -74,12 +70,7 @@ module Ritmo
     end
 
     def uuid_v5(seed)
-      namespace = [UUID_NAMESPACE.delete('-')].pack('H*')
-      bytes = Digest::SHA1.digest(namespace + seed.to_s)[0, 16].bytes
-      bytes[6] = (bytes[6] & 0x0f) | 0x50
-      bytes[8] = (bytes[8] & 0x3f) | 0x80
-      hex = bytes.pack('C*').unpack1('H*')
-      [hex[0, 8], hex[8, 4], hex[12, 4], hex[16, 4], hex[20, 12]].join('-')
+      Ritmo::EventId.uuid_v5(seed)
     end
 
     def log_failure(handler, error)
