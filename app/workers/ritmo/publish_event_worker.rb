@@ -24,12 +24,13 @@ module Ritmo
 
     # rubocop:disable Metrics/CyclomaticComplexity, Metrics/MethodLength
     def perform(kind, payload)
-      raise ArgumentError, "unsupported Rítmo event kind: #{kind}" unless %w[identify track delete].include?(kind)
+      raise ArgumentError, "unsupported Rítmo event kind: #{kind}" unless %w[identify track group delete].include?(kind)
 
       client = Ritmo::Client.new
       case kind
       when 'identify' then client.identify(payload)
       when 'track' then client.track(payload)
+      when 'group' then client.group(payload)
       when 'delete' then client.delete_users(payload.fetch('userIds'))
       end
     rescue Ritmo::Client::ConfigurationError => e

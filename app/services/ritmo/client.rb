@@ -36,6 +36,13 @@ module Ritmo
       request(:post, 'public/apps/track', payload, write_headers)
     end
 
+    # Rota de grupo da API pública do Rítmo (`/public/apps/group`): associa ou,
+    # com `assigned: false`, desassocia um usuário de um grupo. Mesma chave de
+    # escrita dos demais eventos públicos.
+    def group(payload)
+      request(:post, 'public/apps/group', payload, write_headers)
+    end
+
     def delete_users(user_ids)
       if @admin_api_key.to_s.strip.empty?
         Rails.logger.warn('[Ritmo] delete_users ignored: RITMO_ADMIN_API_KEY is not configured')
