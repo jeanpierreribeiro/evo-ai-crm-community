@@ -90,6 +90,8 @@ Rails.application.routes.draw do
         resources :authorization, only: [:create]
       end
 
+      post 'ritmo/whatsapp_messages', to: 'ritmo/whatsapp_messages#create'
+
       resource :dashboard, only: [], controller: 'dashboard' do
         get :customer
       end

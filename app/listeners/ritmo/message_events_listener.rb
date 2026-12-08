@@ -32,6 +32,44 @@ module Ritmo
       log_failure(__method__, e)
     end
 
+    def message_updated(data)
+      return if data.respond_to?(:data)
+
+      event_data = unpack(data)
+      message = event_data[:message]
+      return unless message && enabled?
+
+      changed = event_data[:changed_attributes] || {}
+      return unless changed.key?(:status) || changed.key?('status')
+
+      ritmo = message.additional_attributes.to_h['ritmo'] || message.additional_attributes.to_h[:ritmo]
+      return unless ritmo.is_a?(Hash)
+
+      status = message.status.to_s
+      event = { 'delivered' => 'RTWhatsappDelivered', 'read' => 'RTWhatsappRead', 'failed' => 'RTWhatsappFailed' }[status]
+      return unless event
+
+      conversation = message.conversation
+      return unless conversation&.contact_id.present?
+
+      properties = {
+        messageId: ritmo['message_id'] || ritmo[:message_id], workspaceId: ritmo['workspace_id'] || ritmo[:workspace_id],
+        journeyId: ritmo['journey_id'] || ritmo[:journey_id], nodeId: ritmo['node_id'] || ritmo[:node_id],
+        templateId: ritmo['template_id'] || ritmo[:template_id], crmMessageId: message.id,
+        conversationId: conversation.id, inboxId: conversation.inbox_id
+      }
+      properties[:failureReason] = message.external_error if status == 'failed' && message.respond_to?(:external_error)
+      occurred_at = message.updated_at || Time.zone.now
+      payload = {
+        userId: "crm:#{conversation.contact_id}", event: event, properties: properties.compact,
+        timestamp: occurred_at.utc.iso8601,
+        messageId: Ritmo::EventId.uuid_v5("#{ritmo['message_id'] || ritmo[:message_id]}:#{status}")
+      }
+      Ritmo::PublishEventWorker.perform_async('track', JSON.parse(payload.to_json))
+    rescue StandardError => e
+      log_failure(__method__, e)
+    end
+
     private
 
     def unpack(data)
