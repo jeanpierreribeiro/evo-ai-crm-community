@@ -38,7 +38,35 @@ class ContactCompany < ApplicationRecord
   # Scopes
   scope :active, -> { where(deleted_at: nil) }
 
+  # Wisper: o vínculo pessoa ↔ empresa é publicado para quem integra com o
+  # Rítmo (grupo da empresa) e com o EvoFlow. `_commit` na criação para não
+  # vazar job se a transação der rollback; a remoção usa `after_destroy` como
+  # `PipelineItem#publish_pipeline_item_deleted`, já que o registro destruído
+  # não sobrevive ao commit para ser lido.
+  after_create_commit :publish_contact_company_created
+  after_destroy :publish_contact_company_deleted
+
   private
+
+  def publish_contact_company_created
+    publish(:contact_company_created, data: {
+              contact_company: self,
+              contact: contact,
+              company: company,
+              contact_id: contact_id,
+              company_id: company_id
+            })
+  end
+
+  # O registro já está destruído aqui: só os ids (e o id do vínculo) são
+  # confiáveis, então o evento leva apenas eles — sem tocar nas associações.
+  def publish_contact_company_deleted
+    publish(:contact_company_deleted, data: {
+              contact_company: self,
+              contact_id: contact_id,
+              company_id: company_id
+            })
+  end
 
   def contact_must_be_person
     return unless contact
@@ -72,6 +100,5 @@ class ContactCompany < ApplicationRecord
   def must_belong_to_same_account
     # no-op
   end
-
 end
 

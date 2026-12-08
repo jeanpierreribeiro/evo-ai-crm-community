@@ -20,6 +20,16 @@ RSpec.describe Ritmo::Client do
     expect(track).to have_been_requested
   end
 
+  it 'posts group to the public route with Basic authorization' do
+    request = stub_request(:post, "#{url}/public/apps/group")
+              .with(
+                headers: { 'authorization' => 'Basic write-key' },
+                body: { groupId: 'crm-company:9', userId: 'crm:1', assigned: true }.to_json
+              ).to_return(status: 204)
+    client.group(groupId: 'crm-company:9', userId: 'crm:1', assigned: true)
+    expect(request).to have_been_requested
+  end
+
   it 'adds Basic when the configured write key has no scheme prefix' do
     request = stub_request(:post, "#{url}/public/apps/identify")
               .with(headers: { 'authorization' => 'Basic raw-key' }).to_return(status: 204)
@@ -41,6 +51,8 @@ RSpec.describe Ritmo::Client do
     expect { client.track({}) }.to raise_error(Ritmo::Client::HTTPError) { |error| expect(error.retryable).to be(true) }
     stub_request(:post, "#{url}/public/apps/identify").to_return(status: 422)
     expect { client.identify({}) }.to raise_error(Ritmo::Client::HTTPError) { |error| expect(error.retryable).to be(false) }
+    stub_request(:post, "#{url}/public/apps/group").to_return(status: 400)
+    expect { client.group({}) }.to raise_error(Ritmo::Client::HTTPError) { |error| expect(error.code).to eq(400) }
   end
 
   it 'does not raise if deletion is disabled due to a missing admin key' do
