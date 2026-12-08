@@ -126,4 +126,17 @@ RSpec.describe Ritmo::MessageEventsListener do
 
     expect(Ritmo::PublishEventWorker.jobs).to be_empty
   end
+
+  it 'tracks Ritmo message delivery status without message content' do
+    tracked_message = instance_double(Message, id: 44, status: 'delivered', updated_at: Time.utc(2026, 1, 4),
+      additional_attributes: { 'ritmo' => { 'message_id' => 'ritmo-1', 'workspace_id' => 'ws', 'journey_id' => nil, 'node_id' => 'n', 'template_id' => 'tpl' } },
+      conversation: conversation, external_error: nil, content: 'private text')
+    listener.message_updated(data: { message: tracked_message, changed_attributes: { status: ['sent', 'delivered'] } })
+
+    payload = job_args.last.last
+    expect(payload['event']).to eq('RTWhatsappDelivered')
+    expect(payload['properties']).to include('messageId' => 'ritmo-1', 'workspaceId' => 'ws', 'crmMessageId' => 44,
+                                               'conversationId' => 'conversation-1', 'inboxId' => 'inbox-1')
+    expect(payload.to_json).not_to include('private text')
+  end
 end
