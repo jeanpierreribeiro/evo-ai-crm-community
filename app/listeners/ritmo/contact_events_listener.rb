@@ -49,7 +49,8 @@ module Ritmo
 
       enqueue('identify', {
         userId: "crm:#{contact.id}",
-        traits: ContactTraits.build(contact)
+        contactId: contact.id,
+        messageIdSeed: "#{contact.id}:#{event_name}:#{contact.updated_at&.iso8601 || contact.created_at&.iso8601}"
       }, "#{contact.id}:#{event_name}:#{contact.updated_at&.iso8601 || contact.created_at&.iso8601}")
     rescue StandardError => e
       log_failure(__method__, e)

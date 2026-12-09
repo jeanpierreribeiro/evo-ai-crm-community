@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'digest'
+
 module Ritmo
   class PublishEventWorker
     include Sidekiq::Worker
@@ -28,7 +30,7 @@ module Ritmo
 
       client = Ritmo::Client.new
       case kind
-      when 'identify' then client.identify(payload)
+      when 'identify' then publish_identify(client, payload)
       when 'track' then client.track(payload)
       when 'group' then client.group(payload)
       when 'delete' then client.delete_users(payload.fetch('userIds'))
@@ -49,5 +51,24 @@ module Ritmo
       raise
     end
     # rubocop:enable Metrics/CyclomaticComplexity, Metrics/MethodLength
+
+    private
+
+    def publish_identify(client, payload)
+      contact_id = payload['contactId'] || payload[:contactId]
+      return client.identify(payload) if contact_id.blank?
+
+      contact = Contact.find_by(id: contact_id)
+      return unless contact
+
+      traits = Ritmo::ContactTraits.build(contact).deep_stringify_keys
+      seed = payload['messageIdSeed'] || payload[:messageIdSeed]
+      identify_payload = payload.except('contactId', :contactId, 'messageIdSeed', :messageIdSeed)
+      identify_payload['traits'] = traits
+      identify_payload['timestamp'] = Time.current.iso8601(3)
+      digest = Digest::SHA256.hexdigest(traits.to_json)
+      identify_payload['messageId'] = Ritmo::EventId.uuid_v5("#{seed}:#{digest}")
+      client.identify(identify_payload)
+    end
   end
 end
