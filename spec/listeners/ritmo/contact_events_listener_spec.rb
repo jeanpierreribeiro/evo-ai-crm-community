@@ -26,12 +26,13 @@ RSpec.describe Ritmo::ContactEventsListener do
     expect(Ritmo::PublishEventWorker.jobs).to be_empty
   end
 
-  it 'identifies on create and update using the current traits and stable IDs' do
+  it 'queues contact identity for create and update with distinct event IDs' do
     listener.contact_created(data: { contact: contact })
     listener.contact_updated(data: { contact: contact })
     first, second = Ritmo::PublishEventWorker.jobs.map { |job| job['args'] }
     expect(first[0]).to eq('identify')
-    expect(first[1]).to include('userId' => 'crm:contact-1', 'traits' => include('labels' => ['VIP']))
+    expect(first[1]).to include('userId' => 'crm:contact-1', 'contactId' => 'contact-1')
+    expect(first[1]).not_to have_key('traits')
     expect(first[1]['messageId']).to match(/\A[0-9a-f-]{36}\z/)
     expect(first[1]['messageId']).not_to eq(second[1]['messageId'])
   end
