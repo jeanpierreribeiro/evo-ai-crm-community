@@ -91,6 +91,7 @@ Rails.application.routes.draw do
       end
 
       post 'ritmo/whatsapp_messages', to: 'ritmo/whatsapp_messages#create'
+      get 'ritmo/contact_companies', to: 'ritmo/contact_companies#index'
 
       resource :dashboard, only: [], controller: 'dashboard' do
         get :customer

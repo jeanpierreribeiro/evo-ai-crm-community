@@ -51,6 +51,17 @@ RSpec.describe ContactCompany do
     expect(data[:contact_company].id).to eq(link.id)
   end
 
+  it 'publishes contact_company_deleted when a contact removes a company' do
+    described_class.create!(contact: person, company: company)
+
+    Wisper.subscribe(recorder) do
+      expect(person.remove_company(company)).to be(true)
+    end
+
+    expect(events_of(:deleted).last).to include(contact_id: person.id, company_id: company.id)
+    expect(person.contact_companies).to be_empty
+  end
+
   it 'publishes again when the same link is created once more' do
     link = described_class.create!(contact: person, company: company)
     Wisper.subscribe(recorder) do

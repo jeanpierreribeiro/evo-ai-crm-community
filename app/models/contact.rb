@@ -239,6 +239,35 @@ class Contact < ApplicationRecord
     type == 'group'
   end
 
+  def add_company(company)
+    return false unless person? && company.company?
+    return false if companies.include?(company)
+
+    companies << company
+    Rails.configuration.dispatcher.dispatch(
+      'contact_company_linked',
+      Time.zone.now,
+      contact: self,
+      company: company
+    )
+    true
+  rescue ActiveRecord::RecordInvalid
+    false
+  end
+
+  def remove_company(company)
+    return false unless companies.include?(company)
+
+    contact_companies.where(company: company).destroy_all
+    Rails.configuration.dispatcher.dispatch(
+      'contact_company_unlinked',
+      Time.zone.now,
+      contact: self,
+      company: company
+    )
+    true
+  end
+
   private
 
   def ip_lookup
@@ -455,35 +484,6 @@ class Contact < ApplicationRecord
               reason: 'user_action',
               api_access_token: Current.api_access_token
             })
-  end
-
-  def add_company(company)
-    return false unless person? && company.company?
-    return false if companies.include?(company)
-
-    companies << company
-    Rails.configuration.dispatcher.dispatch(
-      'contact_company_linked',
-      Time.zone.now,
-      contact: self,
-      company: company
-    )
-    true
-  rescue ActiveRecord::RecordInvalid
-    false
-  end
-
-  def remove_company(company)
-    return false unless companies.include?(company)
-
-    companies.delete(company)
-    Rails.configuration.dispatcher.dispatch(
-      'contact_company_unlinked',
-      Time.zone.now,
-      contact: self,
-      company: company
-    )
-    true
   end
 
   def comp_contacts_count
