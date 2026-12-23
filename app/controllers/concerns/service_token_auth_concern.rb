@@ -46,8 +46,24 @@ module ServiceTokenAuthConcern
     @authenticated_service_name = nil
     ritmo_matches = secure_token_match?(ritmo_token, provided_token)
     shared_matches = secure_token_match?(shared_token, provided_token)
-    @authenticated_service_name = 'ritmo' if ritmo_matches
-    ritmo_matches || shared_matches
+
+    # The dedicated Ritmo credential is valid only for the two read endpoints
+    # used by its CRM sync. Do not establish the elevated service context for
+    # any other route, even when the token itself matches.
+    if ritmo_matches
+      return false unless ritmo_sync_route_allowed?
+
+      @authenticated_service_name = 'ritmo'
+      return true
+    end
+
+    shared_matches
+  end
+
+  def ritmo_sync_route_allowed?
+    request.get? &&
+      ((controller_path == 'api/v1/contacts' && action_name == 'index') ||
+       (controller_path == 'api/v1/ritmo/contact_companies' && action_name == 'index'))
   end
 
   def set_service_authenticated_context

@@ -31,7 +31,7 @@ class Api::V1::ContactsController < Api::V1::BaseController
 
   before_action :fetch_contact, only: [:show, :update, :destroy, :avatar, :contactable_inboxes, :destroy_custom_attributes, :companies, :pipelines]
   before_action :set_include_contact_inboxes, only: [:index, :active, :search, :filter, :show, :update]
-  around_action :with_ritmo_sync_pii_scope, only: %i[index search]
+  around_action :with_ritmo_sync_pii_scope, only: :index
 
   def index
     @contacts = fetch_contacts(listable_contacts)
@@ -378,18 +378,10 @@ class Api::V1::ContactsController < Api::V1::BaseController
 
   def with_ritmo_sync_pii_scope
     previous_scope = Current.unmask_pii_for
-    Current.unmask_pii_for = :ritmo_sync if ritmo_sync_token_matches?
+    Current.unmask_pii_for = :ritmo_sync if Current.service_name == 'ritmo'
     yield
   ensure
     Current.unmask_pii_for = previous_scope
-  end
-
-  def ritmo_sync_token_matches?
-    expected = ENV['RITMO_CRM_SYNC_TOKEN']
-    provided = service_token_from_header
-    return false if expected.blank? || provided.blank?
-
-    ActiveSupport::SecurityUtils.secure_compare(expected, provided)
   end
 
   # Cache key for contacts count, varies by query parameters that affect listable contacts

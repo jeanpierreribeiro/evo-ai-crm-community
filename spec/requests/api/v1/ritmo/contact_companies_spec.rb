@@ -3,13 +3,19 @@
 require 'rails_helper'
 
 RSpec.describe 'GET /api/v1/ritmo/contact_companies', type: :request do
-  let(:service_token) { 'ritmo-service-token' }
+  let(:service_token) { 'ritmo-dedicated-token' }
   let(:headers) { { 'X-Service-Token' => service_token } }
 
-  before { ENV['EVOAI_CRM_API_TOKEN'] = service_token }
+  before do
+    @previous_shared_token = ENV['EVOAI_CRM_API_TOKEN']
+    @previous_ritmo_token = ENV['RITMO_CRM_SYNC_TOKEN']
+    ENV['EVOAI_CRM_API_TOKEN'] = 'shared-service-token'
+    ENV['RITMO_CRM_SYNC_TOKEN'] = service_token
+  end
 
   after do
-    ENV.delete('EVOAI_CRM_API_TOKEN')
+    ENV['EVOAI_CRM_API_TOKEN'] = @previous_shared_token
+    ENV['RITMO_CRM_SYNC_TOKEN'] = @previous_ritmo_token
     Current.reset
   end
 

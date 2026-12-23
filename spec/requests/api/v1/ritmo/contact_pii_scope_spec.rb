@@ -5,6 +5,7 @@ require 'rails_helper'
 RSpec.describe 'Ritmo contact PII scope', type: :request do
   let(:shared_token) { 'shared-service-token' }
   let(:ritmo_token) { 'ritmo-dedicated-token' }
+  let(:headers) { { 'X-Service-Token' => ritmo_token } }
   let(:contact) do
     Contact.create!(name: '5511999998888', email: 'ana.silva@example.com', phone_number: '+5511999998888')
   end
@@ -44,11 +45,24 @@ RSpec.describe 'Ritmo contact PII scope', type: :request do
     expect(serialized.dig('contact_inboxes', 0, 'source_id')).to eq('ana.silva@example.com')
   end
 
-  it 'keeps PII masked for the shared service token' do
+  it 'keeps PII masked for the shared service token on the contact list' do
     get '/api/v1/contacts', headers: { 'X-Service-Token' => shared_token }
 
     expect(response).to have_http_status(:ok)
     expect(response_data.find { |row| row['id'] == contact.id }['email']).not_to eq(contact.email)
+  end
+
+  it 'keeps PII masked for the shared service token on search' do
+    get '/api/v1/contacts/search', params: { q: 'ana.silva' }, headers: { 'X-Service-Token' => shared_token }
+
+    expect(response).to have_http_status(:ok)
+    expect(response_data.find { |row| row['id'] == contact.id }['email']).not_to eq(contact.email)
+  end
+
+  it 'rejects the dedicated Ritmo token on contact search' do
+    get '/api/v1/contacts/search', params: { q: 'ana.silva' }, headers: headers
+
+    expect(response).to have_http_status(:unauthorized)
   end
 
   it 'does not authenticate with an empty Ritmo token configuration' do
@@ -59,14 +73,24 @@ RSpec.describe 'Ritmo contact PII scope', type: :request do
     expect(response).to have_http_status(:unauthorized)
   end
 
-  it 'keeps PII masked for the Ritmo token on an individual contact route, including related contacts' do
-    get "/api/v1/contacts/#{contact.id}", params: { include_contact_inboxes: true }, headers: { 'X-Service-Token' => ritmo_token }
+  it 'rejects the dedicated Ritmo token on show' do
+    get "/api/v1/contacts/#{contact.id}", headers: headers
+    expect(response).to have_http_status(:unauthorized)
+  end
 
-    expect(response).to have_http_status(:ok)
-    serialized = response_data
-    expect(serialized['email']).not_to eq(contact.email)
-    expect(serialized.dig('companies', 0, 'email')).not_to eq(company.email)
-    expect(serialized.dig('contact_inboxes', 0, 'source_id')).not_to eq('ana.silva@example.com')
+  it 'rejects the dedicated Ritmo token on create' do
+    post '/api/v1/contacts', params: { name: 'Novo contato' }, headers: headers
+    expect(response).to have_http_status(:unauthorized)
+  end
+
+  it 'rejects the dedicated Ritmo token on update' do
+    patch "/api/v1/contacts/#{contact.id}", params: { name: 'Alterado' }, headers: headers
+    expect(response).to have_http_status(:unauthorized)
+  end
+
+  it 'rejects the dedicated Ritmo token on destroy' do
+    delete "/api/v1/contacts/#{contact.id}", headers: headers
+    expect(response).to have_http_status(:unauthorized)
   end
 
   it 'keeps PII masked for a common authenticated user' do
