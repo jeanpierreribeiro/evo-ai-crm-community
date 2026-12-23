@@ -26,17 +26,15 @@ module Ritmo
       raise Error.new('not_whatsapp_inbox', :unprocessable_entity) unless inbox.channel_type == 'Channel::Whatsapp'
       raise Error.new('contact_without_phone', :unprocessable_entity) if contact.phone_number.blank?
 
-      contact_inbox = ContactInbox.find_by(contact: contact, inbox: inbox)
-      unless contact_inbox
-        contact_inbox = ContactInbox.create!(contact: contact, inbox: inbox, source_id: contact.phone_number)
-      end
-      conversation = Conversation.where(contact_id: contact.id, inbox_id: inbox.id).where.not(status: :resolved).order(created_at: :desc).first
-      conversation ||= Conversation.create!(contact: contact, inbox: inbox, contact_inbox: contact_inbox)
-      if !conversation.can_reply? && @params[:template_params].blank?
-        raise Error.new('outside_window', :unprocessable_entity)
-      end
-
       message = Message.transaction do
+        contact_inbox = ContactInbox.find_by(contact: contact, inbox: inbox)
+        contact_inbox ||= ContactInbox.create!(contact: contact, inbox: inbox, source_id: contact.phone_number.to_s.delete_prefix('+'))
+        conversation = Conversation.where(contact_id: contact.id, inbox_id: inbox.id).where.not(status: :resolved).order(created_at: :desc).first
+        conversation ||= Conversation.create!(contact: contact, inbox: inbox, contact_inbox: contact_inbox)
+        if !conversation.can_reply? && @params[:template_params].blank?
+          raise Error.new('outside_window', :unprocessable_entity)
+        end
+
         built = Messages::MessageBuilder.new(nil, conversation, {
           inbox_id: inbox.id, message_type: :outgoing, content: @params[:content].to_s,
           template_params: @params[:template_params]

@@ -26,6 +26,16 @@ RSpec.describe Messages::MessageBuilder do
       expect(message.content).to eq('Hi Ada')
     end
 
+    it 'persists the resolved template language when the caller provides only its id' do
+      template = MessageTemplate.create!(name: 'welcome-language', content: 'Hi {{first_name}}', channel: nil, language: 'en_US')
+      message = described_class.new(nil, conversation, {
+        message_type: 'outgoing', template_params: { 'id' => template.id, 'processed_params' => { 'first_name' => 'Ada' } }
+      }).perform
+
+      expect(message.additional_attributes.dig('template_params', 'language')).to eq('en_US')
+      expect(message.additional_attributes.dig('template_params', 'processed_params')).to eq('first_name' => 'Ada')
+    end
+
     it 'persists the resolved template id in additional_attributes.template_params' do
       template = global_template
 

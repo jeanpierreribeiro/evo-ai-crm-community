@@ -65,4 +65,16 @@ RSpec.describe 'GET /api/v1/ritmo/contact_companies', type: :request do
 
     expect(response).to have_http_status(:unauthorized)
   end
+
+  it 'rejects a user bearer token for this service-only route' do
+    allow_any_instance_of(Api::V1::Ritmo::ContactCompaniesController).to receive(:service_token_present?).and_return(false)
+    allow_any_instance_of(Api::V1::Ritmo::ContactCompaniesController).to receive(:bearer_token_present?).and_return(true)
+    allow_any_instance_of(Api::V1::Ritmo::ContactCompaniesController).to receive(:authenticate_user_with_evo_auth) do
+      Current.user = User.new
+    end
+
+    get '/api/v1/ritmo/contact_companies', params: { contact_ids: [SecureRandom.uuid] }, headers: { 'Authorization' => 'Bearer user-token' }
+
+    expect(response).to have_http_status(:unauthorized)
+  end
 end

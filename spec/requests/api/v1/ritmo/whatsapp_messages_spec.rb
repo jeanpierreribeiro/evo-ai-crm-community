@@ -40,6 +40,9 @@ RSpec.describe 'POST /api/v1/ritmo/whatsapp_messages', type: :request do
     message = Message.find(json_response.fetch('message_id'))
     expect(message.conversation_id).to eq(json_response.fetch('conversation_id'))
     expect(message.additional_attributes.dig('ritmo', 'message_id')).to eq(ritmo[:message_id])
+    expect(message.message_type).to eq('outgoing')
+    expect(message.sender).not_to be_a(Contact)
+    expect(message.conversation.contact_inbox.source_id).to eq(contact.phone_number.delete_prefix('+'))
   end
 
   it 'returns the existing message for a repeated Ritmo message id' do
@@ -76,10 +79,14 @@ RSpec.describe 'POST /api/v1/ritmo/whatsapp_messages', type: :request do
   end
 
   it 'rejects free text outside the reply window' do
+    conversation_count = Conversation.count
+    contact_inbox_count = ContactInbox.count
     post '/api/v1/ritmo/whatsapp_messages', params: payload.except(:template_params), headers: headers, as: :json
 
     expect(response).to have_http_status(:unprocessable_entity)
     expect(json_response).to eq('error' => 'outside_window')
+    expect(Conversation.count).to eq(conversation_count)
+    expect(ContactInbox.count).to eq(contact_inbox_count)
   end
 
   it 'rejects a non-WhatsApp inbox' do

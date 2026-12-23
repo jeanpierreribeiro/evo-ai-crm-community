@@ -24,8 +24,11 @@ module Ritmo
         timezone: attributes['timezone'],
         city: contact.additional_attributes&.dig('city'),
         country: contact.additional_attributes&.dig('country'),
-        createdAt: contact.created_at&.iso8601
-      }.compact
+        createdAt: contact.created_at&.utc&.iso8601(0)
+      }.compact.tap do |traits|
+        traits[:email] = contact.email
+        traits[:phone] = contact.phone_number
+      end
     end
     # rubocop:enable Metrics/MethodLength
   end

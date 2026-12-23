@@ -30,6 +30,26 @@ RSpec.describe ContactSerializer do
       expect(result).to have_key('thumbnail')
       expect(result['thumbnail']).to be_nil
     end
+
+    it 'returns raw contact PII only for the authenticated Ritmo service token' do
+      allow(ContactPiiMasker).to receive(:account_flag_enabled?).and_return(true)
+      allow(Current).to receive(:user).and_return(nil)
+      allow(Current).to receive(:service_authenticated).and_return(true)
+
+      result = described_class.serialize(contact, include_labels: false)
+
+      expect(result['email']).to eq(contact.email)
+    end
+
+    it 'keeps masking contact PII in an unauthenticated no-user context' do
+      allow(ContactPiiMasker).to receive(:account_flag_enabled?).and_return(true)
+      allow(Current).to receive(:user).and_return(nil)
+      allow(Current).to receive(:service_authenticated).and_return(false)
+
+      result = described_class.serialize(contact, include_labels: false)
+
+      expect(result['email']).not_to eq(contact.email)
+    end
   end
 
   # A contact's chip carries the tag name and the colour of the Label behind it.

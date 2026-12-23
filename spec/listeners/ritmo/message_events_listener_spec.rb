@@ -139,4 +139,31 @@ RSpec.describe Ritmo::MessageEventsListener do
                                                'conversationId' => 'conversation-1', 'inboxId' => 'inbox-1')
     expect(payload.to_json).not_to include('private text')
   end
+
+  it 'preserves the broadcast id on WhatsApp status events' do
+    tracked_message = instance_double(Message, id: 45, status: 'read', updated_at: Time.utc(2026, 1, 4),
+      additional_attributes: { 'ritmo' => { 'message_id' => 'ritmo-2', 'workspace_id' => 'ws', 'broadcast_id' => 'broadcast-9' } },
+      conversation: conversation, external_error: nil)
+    listener.message_updated(data: { message: tracked_message, changed_attributes: { status: ['delivered', 'read'] } })
+
+    expect(job_args.last.last.dig('properties', 'broadcastId')).to eq('broadcast-9')
+  end
+
+  it 'publishes bulk status publisher events through the same status listener' do
+    tracked_message = instance_double(Message, id: 46, status: 'delivered', updated_at: Time.utc(2026, 1, 4),
+      additional_attributes: { 'ritmo' => { 'message_id' => 'ritmo-bulk', 'workspace_id' => 'ws' } },
+      conversation: conversation, external_error: nil, saved_change_to_status?: false)
+    listener.message_status_changed(data: { message: tracked_message, previous_status: 'sent', status: 'delivered' })
+
+    expect(job_args.last.last['event']).to eq('RTWhatsappDelivered')
+  end
+
+  it 'does not double publish service status changes already handled by message_updated' do
+    tracked_message = instance_double(Message, id: 47, status: 'delivered', updated_at: Time.utc(2026, 1, 4),
+      additional_attributes: { 'ritmo' => { 'message_id' => 'ritmo-single', 'workspace_id' => 'ws' } },
+      conversation: conversation, external_error: nil, saved_change_to_status?: true)
+    listener.message_status_changed(data: { message: tracked_message, previous_status: 'sent', status: 'delivered' })
+
+    expect(Ritmo::PublishEventWorker.jobs).to be_empty
+  end
 end
