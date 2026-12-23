@@ -33,7 +33,7 @@ module ContactSerializer
     # user is not an admin. Defence-in-depth alongside the frontend hook — without
     # this, the Network tab still leaks the raw values even though the UI hides
     # them.
-    if ContactPiiMasker.should_mask? && Current.service_authenticated != true
+    if ContactPiiMasker.should_mask_contact_response?
       result['email'] = ContactPiiMasker.mask_email(result['email'])
       result['phone_number'] = ContactPiiMasker.mask_phone(result['phone_number'])
       result['identifier'] = ContactPiiMasker.mask_identifier(result['identifier'])
@@ -56,7 +56,7 @@ module ContactSerializer
 
     # Conditionally include contact_inboxes
     if include_contact_inboxes
-      mask_source_id = ContactPiiMasker.should_mask? && Current.service_authenticated != true
+      mask_source_id = ContactPiiMasker.should_mask_contact_response?
       result['contact_inboxes'] = contact.contact_inboxes.select { |ci| ci.inbox.present? }.map do |ci|
         {
           # source_id carries the channel-specific identifier (phone JID for
@@ -74,7 +74,7 @@ module ContactSerializer
 
     # Conditionally include companies/persons
     if include_companies
-      mask_related = ContactPiiMasker.should_mask? && Current.service_authenticated != true
+      mask_related = ContactPiiMasker.should_mask_contact_response?
       if contact.type == 'person'
         result['companies'] = contact.companies.map do |company|
           {

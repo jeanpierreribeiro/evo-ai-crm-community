@@ -37,24 +37,35 @@ module ServiceTokenAuthConcern
   end
 
   def valid_service_token?
-    expected_token = ENV['EVOAI_CRM_API_TOKEN']
     provided_token = service_token_from_header
 
-    return false if expected_token.blank? || provided_token.blank?
+    return false if provided_token.blank?
 
-    # Use secure comparison to prevent timing attacks
-    ActiveSupport::SecurityUtils.secure_compare(expected_token, provided_token)
+    ritmo_token = ENV['RITMO_CRM_SYNC_TOKEN']
+    shared_token = ENV['EVOAI_CRM_API_TOKEN']
+    @authenticated_service_name = nil
+    ritmo_matches = secure_token_match?(ritmo_token, provided_token)
+    shared_matches = secure_token_match?(shared_token, provided_token)
+    @authenticated_service_name = 'ritmo' if ritmo_matches
+    ritmo_matches || shared_matches
   end
 
   def set_service_authenticated_context
     # Set a flag to indicate this is a service-to-service call
     Current.service_authenticated = true
+    Current.service_name = @authenticated_service_name
     Current.authentication_method = 'service_token'
 
     Rails.logger.info "ServiceToken: Set service authentication context"
 
     # For service-to-service calls, we might not have a specific user context
     # Instead, we operate with elevated privileges for internal operations
+  end
+
+  def secure_token_match?(expected_token, provided_token)
+    return false if expected_token.blank? || provided_token.blank?
+
+    ActiveSupport::SecurityUtils.secure_compare(expected_token, provided_token)
   end
 
   def render_service_token_unauthorized(message = 'Unauthorized')

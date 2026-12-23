@@ -31,14 +31,28 @@ RSpec.describe ContactSerializer do
       expect(result['thumbnail']).to be_nil
     end
 
-    it 'returns raw contact PII only for the authenticated Ritmo service token' do
+    it 'returns raw contact PII only inside the explicitly scoped Ritmo sync response' do
       allow(ContactPiiMasker).to receive(:account_flag_enabled?).and_return(true)
       allow(Current).to receive(:user).and_return(nil)
       allow(Current).to receive(:service_authenticated).and_return(true)
+      allow(Current).to receive(:service_name).and_return('ritmo')
+      allow(Current).to receive(:unmask_pii_for).and_return(:ritmo_sync)
 
       result = described_class.serialize(contact, include_labels: false)
 
       expect(result['email']).to eq(contact.email)
+    end
+
+    it 'keeps PII masked for an authenticated service without the Ritmo identity and sync scope' do
+      allow(ContactPiiMasker).to receive(:account_flag_enabled?).and_return(true)
+      allow(Current).to receive(:user).and_return(nil)
+      allow(Current).to receive(:service_authenticated).and_return(true)
+      allow(Current).to receive(:service_name).and_return(nil)
+      allow(Current).to receive(:unmask_pii_for).and_return(nil)
+
+      result = described_class.serialize(contact, include_labels: false)
+
+      expect(result['email']).not_to eq(contact.email)
     end
 
     it 'keeps masking contact PII in an unauthenticated no-user context' do
