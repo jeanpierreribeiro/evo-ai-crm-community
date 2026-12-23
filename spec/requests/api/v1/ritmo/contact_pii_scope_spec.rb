@@ -59,6 +59,17 @@ RSpec.describe 'Ritmo contact PII scope', type: :request do
     expect(response_data.find { |row| row['id'] == contact.id }['email']).not_to eq(contact.email)
   end
 
+  it 'treats equal dedicated and shared tokens as shared credentials and warns once' do
+    ENV['RITMO_CRM_SYNC_TOKEN'] = shared_token
+    allow(Rails.logger).to receive(:warn).and_call_original
+
+    get '/api/v1/contacts/search', params: { q: 'ana.silva' }, headers: { 'X-Service-Token' => shared_token }
+
+    expect(response).to have_http_status(:ok)
+    expect(response_data.find { |row| row['id'] == contact.id }['email']).not_to eq(contact.email)
+    expect(Rails.logger).to have_received(:warn).once.with(/RITMO_CRM_SYNC_TOKEN.*EVOAI_CRM_API_TOKEN/)
+  end
+
   it 'rejects the dedicated Ritmo token on contact search' do
     get '/api/v1/contacts/search', params: { q: 'ana.silva' }, headers: headers
 

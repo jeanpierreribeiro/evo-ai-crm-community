@@ -47,6 +47,11 @@ module ServiceTokenAuthConcern
     ritmo_matches = secure_token_match?(ritmo_token, provided_token)
     shared_matches = secure_token_match?(shared_token, provided_token)
 
+    if ritmo_token.present? && shared_token.present? && secure_token_match?(ritmo_token, shared_token) && shared_matches
+      Rails.logger.warn 'ServiceToken: RITMO_CRM_SYNC_TOKEN equals EVOAI_CRM_API_TOKEN; treating credential as shared'
+      return true
+    end
+
     # The dedicated Ritmo credential is valid only for the two read endpoints
     # used by its CRM sync. Do not establish the elevated service context for
     # any other route, even when the token itself matches.
