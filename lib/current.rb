@@ -6,6 +6,8 @@ module Current
   thread_mattr_accessor :api_access_token
   thread_mattr_accessor :bearer_token
   thread_mattr_accessor :service_authenticated
+  thread_mattr_accessor :service_name
+  thread_mattr_accessor :unmask_pii_for
   thread_mattr_accessor :authentication_method
   thread_mattr_accessor :evo_auth_validation_cache
   thread_mattr_accessor :evo_permission_cache
@@ -20,6 +22,8 @@ module Current
     Current.api_access_token = nil
     Current.bearer_token = nil
     Current.service_authenticated = nil
+    Current.service_name = nil
+    Current.unmask_pii_for = nil
     Current.authentication_method = nil
     Current.evo_auth_validation_cache = nil
     Current.evo_permission_cache = nil

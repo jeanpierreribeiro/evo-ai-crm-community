@@ -21,10 +21,13 @@ RSpec.describe 'POST /api/v1/ritmo/whatsapp_messages', type: :request do
       template_params: { id: template.id, processed_params: { '1' => 'Ana' } }, ritmo: ritmo }
   end
 
-  before { ENV['EVOAI_CRM_API_TOKEN'] = service_token }
-
-  after do
-    ENV.delete('EVOAI_CRM_API_TOKEN')
+  around do |example|
+    previous_service_token = ENV['EVOAI_CRM_API_TOKEN']
+    ENV['EVOAI_CRM_API_TOKEN'] = service_token
+    Current.reset
+    example.run
+  ensure
+    ENV['EVOAI_CRM_API_TOKEN'] = previous_service_token
     Current.reset
   end
 
@@ -40,6 +43,35 @@ RSpec.describe 'POST /api/v1/ritmo/whatsapp_messages', type: :request do
     message = Message.find(json_response.fetch('message_id'))
     expect(message.conversation_id).to eq(json_response.fetch('conversation_id'))
     expect(message.additional_attributes.dig('ritmo', 'message_id')).to eq(ritmo[:message_id])
+    expect(message.message_type).to eq('outgoing')
+    expect(message.sender).not_to be_a(Contact)
+    expect(message.conversation.contact_inbox.source_id).to eq(contact.phone_number.delete_prefix('+'))
+  end
+
+  it 'sends a template resolved by id to the WhatsApp provider with its language and processed parameters' do
+    template.update!(language: 'en_US', content: 'Hello {{1}}')
+    channel.update_column(:provider_config,
+                          { 'api_key' => 'provider-token', 'phone_number_id' => 'phone-id', 'waba_id' => 'business-id' })
+    channel.message_templates.create!(name: template.name, content: template.content, language: 'en_US')
+    provider_response = double(success?: true,
+                               parsed_response: { 'messages' => [{ 'id' => 'provider-message-1' }] },
+                               body: '{"messages":[{"id":"provider-message-1"}]}')
+    provider_payload = nil
+    allow(HTTParty).to receive(:post) do |_url, options = {}, **keywords|
+      provider_payload = JSON.parse(options.merge(keywords).fetch(:body))
+      provider_response
+    end
+
+    post '/api/v1/ritmo/whatsapp_messages', params: payload, headers: headers, as: :json
+    message = Message.find(json_response.fetch('message_id'))
+    SendReplyJob.perform_now(message.id)
+
+    expect(response).to have_http_status(:created)
+    expect(provider_payload.dig('template', 'language', 'code')).to eq('en_US')
+    expect(provider_payload.dig('template', 'components', 0, 'parameters')).to eq([
+      { 'type' => 'text', 'text' => 'Ana' }
+    ])
+    expect(message.reload.additional_attributes.dig('template_params', 'language')).to eq('en_US')
   end
 
   it 'returns the existing message for a repeated Ritmo message id' do
@@ -76,10 +108,14 @@ RSpec.describe 'POST /api/v1/ritmo/whatsapp_messages', type: :request do
   end
 
   it 'rejects free text outside the reply window' do
+    conversation_count = Conversation.count
+    contact_inbox_count = ContactInbox.count
     post '/api/v1/ritmo/whatsapp_messages', params: payload.except(:template_params), headers: headers, as: :json
 
     expect(response).to have_http_status(:unprocessable_entity)
     expect(json_response).to eq('error' => 'outside_window')
+    expect(Conversation.count).to eq(conversation_count)
+    expect(ContactInbox.count).to eq(contact_inbox_count)
   end
 
   it 'rejects a non-WhatsApp inbox' do

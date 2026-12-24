@@ -71,7 +71,7 @@ module Ritmo
                                         timeout: @timeout)
       return response.parsed_response if (200..299).cover?(response.code)
 
-      retryable = !(400..499).cover?(response.code)
+      retryable = !(400..499).cover?(response.code) || [408, 429].include?(response.code)
       raise HTTPError.new("Rítmo API error (HTTP #{response.code})", code: response.code, retryable: retryable)
     rescue HTTParty::Error, SocketError, Timeout::Error, SystemCallError, OpenSSL::SSL::SSLError => e
       raise HTTPError, "Rítmo request failed: #{e.class}"

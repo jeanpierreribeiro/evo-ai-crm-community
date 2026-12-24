@@ -55,6 +55,18 @@ RSpec.describe Ritmo::Client do
     expect { client.group({}) }.to raise_error(Ritmo::Client::HTTPError) { |error| expect(error.code).to eq(400) }
   end
 
+  it 'retries request timeouts and rate limits but not other client errors' do
+    [408, 429].each do |code|
+      stub_request(:post, "#{url}/public/apps/track").to_return(status: code)
+      expect { client.track({}) }.to raise_error(Ritmo::Client::HTTPError) do |error|
+        expect(error.code).to eq(code)
+        expect(error.retryable).to be(true)
+      end
+    end
+    stub_request(:post, "#{url}/public/apps/track").to_return(status: 422)
+    expect { client.track({}) }.to raise_error(Ritmo::Client::HTTPError) { |error| expect(error.retryable).to be(false) }
+  end
+
   it 'does not raise if deletion is disabled due to a missing admin key' do
     no_admin = described_class.new(api_url: url, write_key: 'key', admin_api_key: nil)
     expect(no_admin.delete_users(['crm:1'])).to be_nil

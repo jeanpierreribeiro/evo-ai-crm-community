@@ -55,7 +55,9 @@ module Ritmo
       properties = {
         messageId: ritmo['message_id'] || ritmo[:message_id], workspaceId: ritmo['workspace_id'] || ritmo[:workspace_id],
         journeyId: ritmo['journey_id'] || ritmo[:journey_id], nodeId: ritmo['node_id'] || ritmo[:node_id],
-        templateId: ritmo['template_id'] || ritmo[:template_id], crmMessageId: message.id,
+        templateId: ritmo['template_id'] || ritmo[:template_id],
+        broadcastId: ritmo['broadcast_id'] || ritmo[:broadcast_id] || ritmo['broadcastId'] || ritmo[:broadcastId],
+        crmMessageId: message.id,
         conversationId: conversation.id, inboxId: conversation.inbox_id
       }
       properties[:failureReason] = message.external_error if status == 'failed' && message.respond_to?(:external_error)
@@ -66,6 +68,24 @@ module Ritmo
         messageId: Ritmo::EventId.uuid_v5("#{ritmo['message_id'] || ritmo[:message_id]}:#{status}")
       }
       Ritmo::PublishEventWorker.perform_async('track', JSON.parse(payload.to_json))
+    rescue StandardError => e
+      log_failure(__method__, e)
+    end
+
+    # Bulk Evolution Go receipts publish this Wisper event directly because
+    # they use update_all and bypass Message callbacks.
+    def message_status_changed(data)
+      event_data = unpack(data)
+      return unless event_data[:message]
+      # StatusUpdateService also emits message_updated after update!, which this
+      # listener already handles. Only handle publisher events for update_all
+      # rows (freshly queried records have no saved status change).
+      return if event_data[:message].saved_change_to_status?
+
+      message_updated(
+        message: event_data[:message],
+        changed_attributes: { status: [event_data[:previous_status], event_data[:status]] }
+      )
     rescue StandardError => e
       log_failure(__method__, e)
     end

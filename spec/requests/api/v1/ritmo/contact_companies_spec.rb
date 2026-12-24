@@ -3,13 +3,19 @@
 require 'rails_helper'
 
 RSpec.describe 'GET /api/v1/ritmo/contact_companies', type: :request do
-  let(:service_token) { 'ritmo-service-token' }
+  let(:service_token) { 'ritmo-dedicated-token' }
   let(:headers) { { 'X-Service-Token' => service_token } }
 
-  before { ENV['EVOAI_CRM_API_TOKEN'] = service_token }
+  before do
+    @previous_shared_token = ENV['EVOAI_CRM_API_TOKEN']
+    @previous_ritmo_token = ENV['RITMO_CRM_SYNC_TOKEN']
+    ENV['EVOAI_CRM_API_TOKEN'] = 'shared-service-token'
+    ENV['RITMO_CRM_SYNC_TOKEN'] = service_token
+  end
 
   after do
-    ENV.delete('EVOAI_CRM_API_TOKEN')
+    ENV['EVOAI_CRM_API_TOKEN'] = @previous_shared_token
+    ENV['RITMO_CRM_SYNC_TOKEN'] = @previous_ritmo_token
     Current.reset
   end
 
@@ -62,6 +68,18 @@ RSpec.describe 'GET /api/v1/ritmo/contact_companies', type: :request do
 
   it 'requires a valid service token' do
     get '/api/v1/ritmo/contact_companies', params: { contact_ids: [SecureRandom.uuid] }
+
+    expect(response).to have_http_status(:unauthorized)
+  end
+
+  it 'rejects a user bearer token for this service-only route' do
+    allow_any_instance_of(Api::V1::Ritmo::ContactCompaniesController).to receive(:service_token_present?).and_return(false)
+    allow_any_instance_of(Api::V1::Ritmo::ContactCompaniesController).to receive(:bearer_token_present?).and_return(true)
+    allow_any_instance_of(Api::V1::Ritmo::ContactCompaniesController).to receive(:authenticate_user_with_evo_auth) do
+      Current.user = User.new
+    end
+
+    get '/api/v1/ritmo/contact_companies', params: { contact_ids: [SecureRandom.uuid] }, headers: { 'Authorization' => 'Bearer user-token' }
 
     expect(response).to have_http_status(:unauthorized)
   end

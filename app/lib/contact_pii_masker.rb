@@ -59,6 +59,12 @@ module ContactPiiMasker
     true
   end
 
+  # Only the explicitly marked initial Ritmo contact sync response may expose
+  # raw PII. Service authentication alone never changes serializer behavior.
+  def should_mask_contact_response?
+    should_mask? && !(Current.service_name == 'ritmo' && Current.unmask_pii_for == :ritmo_sync)
+  end
+
   def mask_phone(raw)
     return nil if raw.blank?
 

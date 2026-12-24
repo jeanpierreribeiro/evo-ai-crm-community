@@ -132,7 +132,7 @@ class Messages::MessageBuilder
   end
 
   def sender
-    message_type == 'outgoing' ? (message_sender || @user) : @conversation.contact
+    message_type.to_s == 'outgoing' ? (message_sender || @user) : @conversation.contact
   end
 
   def external_created_at
@@ -207,6 +207,7 @@ class Messages::MessageBuilder
     template_params['id'] = template.id
     # name is required by Message::TEMPLATE_PARAMS_SCHEMA; backfill it for id-only payloads.
     template_params['name'] ||= template.name
+    template_params['language'] ||= template.language if template.respond_to?(:language)
     attrs['template_params'] = template_params
     @message.additional_attributes = attrs
   end
