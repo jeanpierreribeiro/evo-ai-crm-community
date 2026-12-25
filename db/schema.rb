@@ -1176,6 +1176,7 @@ ActiveRecord::Schema[7.1].define(version: 2026_12_24_120000) do
     t.datetime "notification_sent_at"
     t.string "process_run_id"
     t.string "process_run_step_id"
+    t.integer "execution_attempt", default: 0, null: false
     t.index ["action_type"], name: "index_scheduled_actions_on_action_type"
     t.index ["contact_id", "status"], name: "idx_scheduled_actions_contact_status"
     t.index ["contact_id"], name: "index_scheduled_actions_on_contact_id"

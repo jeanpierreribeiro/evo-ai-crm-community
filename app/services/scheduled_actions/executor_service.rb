@@ -8,12 +8,12 @@ module ScheduledActions
       @scheduled_action = scheduled_action
     end
 
-    def execute(retry_count_expected: nil)
+    def execute(execution_attempt_expected: nil)
       Rails.logger.info "ExecutorService.execute: Checking scheduled_action #{scheduled_action.id}"
       Rails.logger.info "  - scheduled? #{scheduled_action.scheduled?}"
       Rails.logger.info "  - scheduled_for: #{scheduled_action.scheduled_for}, Time.current: #{Time.current}"
 
-      return false unless reserve_execution(retry_count_expected)
+      return false unless reserve_execution(execution_attempt_expected)
 
       begin
         start_time = Time.current
@@ -34,11 +34,6 @@ module ScheduledActions
         end
       rescue StandardError => e
         execution_time_ms = ((Time.current - start_time) * 1000).to_i
-        # Persisted messages/tasks count as delivered even when an after_commit hook raises.
-        if delivery_record_exists?
-          complete_after_delivery({ success: true, data: { persisted: true } }, execution_time_ms)
-          return true
-        end
         uncertain = uncertain_delivery_error?(e)
         log_execution({ success: false, error: e.message }, execution_time_ms, 'error')
         handle_failure(e, uncertain: uncertain)
@@ -48,26 +43,52 @@ module ScheduledActions
 
     private
 
-    def reserve_execution(retry_count_expected)
-      @reservation_timestamp = Time.current
+    def reserve_execution(execution_attempt_expected)
       relation = ScheduledAction.where(id: scheduled_action.id)
-      if retry_count_expected.nil?
+      if execution_attempt_expected.nil?
         relation = relation.where(status: 'scheduled').where('scheduled_for <= ?', Time.current)
       else
-        relation = relation.where(status: 'failed', retry_count: retry_count_expected)
+        relation = relation.where(status: 'failed', execution_attempt: execution_attempt_expected)
                            .where('retry_count < max_retries')
       end
-      return false unless relation.update_all(status: 'executing', updated_at: @reservation_timestamp) == 1
+      reserved = false
+      ScheduledAction.transaction do
+        changed = relation.update_all(status: 'executing', updated_at: Time.current,
+                                      execution_attempt: Arel.sql('execution_attempt + 1'))
+        if changed == 1
+          scheduled_action.reload
+          @execution_attempt = scheduled_action.execution_attempt
+          reserved = true
+        end
+      end
+      reserved
+    end
 
-      scheduled_action.reload
-      true
+    def owns_execution?
+      ScheduledAction.exists?(id: scheduled_action.id, status: 'executing', execution_attempt: @execution_attempt)
+    end
+
+    def with_execution_lock
+      result = nil
+      locked = ScheduledAction.find(scheduled_action.id)
+      locked.with_lock do
+        if locked.status == 'executing' && locked.execution_attempt == @execution_attempt
+          result = yield
+        else
+          result = { success: false, error: 'Execution no longer owns the action', uncertain: true }
+        end
+      end
+      result
+    end
+
+    def ownership_lost
+      { success: false, error: 'Execution no longer owns the action', uncertain: true }
     end
 
     def complete_after_delivery(result, execution_time_ms)
       # Once the channel accepted the operation, no post-send failure may make it retryable.
-      changed = ScheduledAction.where(id: scheduled_action.id)
-                     .where("(status = 'executing' AND updated_at = :reserved_at) OR (status = 'failed' AND error_message = 'Execução interrompida')",
-                            reserved_at: @reservation_timestamp)
+      changed = ScheduledAction.where(id: scheduled_action.id, execution_attempt: @execution_attempt)
+                     .where("status = 'executing' OR (status = 'failed' AND retry_count = max_retries)")
                      .update_all(status: 'completed', executed_at: Time.current, error_message: nil,
                                  updated_at: Time.current)
       if changed.zero?
@@ -140,8 +161,6 @@ module ScheduledActions
         { success: false, error: "Unknown channel: #{channel}" }
       end
     rescue StandardError => e
-      return { success: true, data: { persisted: true } } if delivery_record_exists?
-
       { success: false, error: e.message, uncertain: uncertain_delivery_error?(e) }
     end
 
@@ -156,6 +175,7 @@ module ScheduledActions
       end
 
       return { success: false, error: 'No conversation found for contact' } unless conversation
+      return { success: false, error: 'Conversation does not belong to contact' } if scheduled_action.contact_id && conversation.contact_id != scheduled_action.contact_id
 
       message_params = {
         inbox_id: conversation.inbox_id,
@@ -167,8 +187,7 @@ module ScheduledActions
       }
 
       @delivery_record = conversation.messages.build(message_params)
-      @delivery_record.save!
-      { success: true, data: { message_id: @delivery_record.id } }
+      persist_message
     end
 
     # Unified channel message handler for WhatsApp, SMS, and Telegram
@@ -202,9 +221,50 @@ module ScheduledActions
         inbox_id: inbox.id,
         conversation_id: conversation.id
       )
-      @delivery_record.save!
+      persist_message
+    end
 
-      { success: true, data: { message: message, conversation_id: conversation.id } }
+    # Subscribe through the outer transaction's commit: Message enqueues in after_commit.
+    def persist_message
+      connection = ScheduledAction.connection
+      if connection.transaction_open? && connection.current_transaction.joinable?
+        return { success: false, error: 'Cannot send a message inside an existing transaction' }
+      end
+
+      enqueued = false
+      subscriber = lambda do |_name, _start, _finish, _id, payload|
+        job = payload[:job]
+        next unless job.is_a?(SendReplyJob) && job.arguments.first.to_s == @delivery_record.id.to_s
+        next if payload[:exception] || payload[:aborted] || !job.successfully_enqueued?
+
+        enqueued = true
+      end
+      subscription = ActiveSupport::Notifications.subscribe('enqueue.active_job', subscriber)
+      begin
+        result = with_execution_lock { @delivery_record.save!; { success: true } }
+        return result unless result[:success]
+      rescue StandardError => e
+        raise unless delivery_record_exists?
+
+        Rails.logger.warn "Message #{@delivery_record.id} committed with callback error: #{e.class}"
+      ensure
+        ActiveSupport::Notifications.unsubscribe(subscription)
+      end
+
+      unless enqueued
+        begin
+          queued = with_execution_lock do
+            job = SendReplyJob.perform_later(@delivery_record.id)
+            raise 'SendReplyJob was not enqueued' unless job && job.successfully_enqueued?
+
+            { success: true }
+          end
+          return queued unless queued[:success]
+        rescue StandardError => e
+          return { success: false, error: "Message saved but delivery job could not be queued: #{e.message}", uncertain: true }
+        end
+      end
+      { success: true, data: { message_id: @delivery_record.id } }
     end
 
     # Get channel-specific configuration
@@ -322,6 +382,8 @@ module ScheduledActions
       return { success: false, error: 'Message not provided' } if message.blank?
 
       # Send email using ActionMailer
+      return ownership_lost unless owns_execution?
+
       ScheduledActionMailer.send_email(
         to: scheduled_action.contact.email,
         subject: subject,
@@ -345,6 +407,8 @@ module ScheduledActions
       options = { headers: headers, timeout: 30 }
       options[:body] = payload.to_json unless method == 'GET'
       options[:max_retries] = 0
+      return ownership_lost unless owns_execution?
+
       response = HTTParty.send(method.downcase.to_sym, webhook_url, **options)
 
       if response.success?
@@ -377,8 +441,10 @@ module ScheduledActions
         created_by: scheduled_action.creator,
         assigned_to_id: assigned_to_id
       )
-      @delivery_record.save!
-      { success: true, data: { task_id: @delivery_record.id, title: @delivery_record.title } }
+      with_execution_lock do
+        @delivery_record.save!
+        { success: true, data: { task_id: @delivery_record.id, title: @delivery_record.title } }
+      end
     rescue StandardError => e
       return { success: true, data: { persisted: true } } if delivery_record_exists?
 
@@ -386,8 +452,9 @@ module ScheduledActions
     end
 
     def resolve_task_pipeline_item
+      visible = Pipeline.accessible_by(scheduled_action.creator).active.select(:id)
       active_items = PipelineItem.active.left_joins(:conversation).joins(:pipeline)
-                                 .where(pipelines: { is_active: true })
+                                 .where(pipeline_id: visible)
                                  .where('pipeline_items.contact_id = :contact_id OR conversations.contact_id = :contact_id', contact_id: scheduled_action.contact_id)
       explicit_id = scheduled_action.payload['pipeline_item_id']
       if explicit_id.present?
@@ -404,8 +471,7 @@ module ScheduledActions
 
     def handle_failure(error, uncertain: false)
       next_count = uncertain ? scheduled_action.max_retries : scheduled_action.retry_count + 1
-      changed = ScheduledAction.where(id: scheduled_action.id, status: 'executing')
-                               .where('updated_at = ?', @reservation_timestamp)
+      changed = ScheduledAction.where(id: scheduled_action.id, status: 'executing', execution_attempt: @execution_attempt)
                                .update_all(status: 'failed', retry_count: next_count, updated_at: Time.current,
                                            error_message: failure_message(error, uncertain: uncertain))
       # Another execution owns the action now: failing or requeueing it here would send it again.
@@ -418,7 +484,7 @@ module ScheduledActions
 
       if scheduled_action.can_retry?
         # Schedule retry
-        ScheduledActionsProcessorJob.set(wait: calculate_retry_delay).perform_later(scheduled_action.id, scheduled_action.retry_count)
+        ScheduledActionsProcessorJob.set(wait: calculate_retry_delay).perform_later(scheduled_action.id, @execution_attempt)
         notify_retry
       else
         notify_failure

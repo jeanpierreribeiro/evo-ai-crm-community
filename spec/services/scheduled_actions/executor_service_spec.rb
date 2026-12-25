@@ -13,6 +13,11 @@ RSpec.describe ScheduledActions::ExecutorService do
                             action_type: 'send_message', payload: { 'channel' => 'whatsapp', 'message' => 'Oi' })
   end
 
+  def reserved_service(action)
+    action.update_column(:scheduled_for, 1.minute.ago)
+    described_class.new(action).tap { |service| service.send(:reserve_execution, nil) }
+  end
+
   describe '#channel_config' do
     it 'uses Channel::Whatsapp when available' do
       channel = Channel::Whatsapp.new(provider: 'whatsapp_cloud', phone_number: '+5511999999999')
@@ -121,7 +126,7 @@ RSpec.describe ScheduledActions::ExecutorService do
       response = Struct.new(:success?, :code, :body).new(true, 200, '')
       expect(HTTParty).to receive(:get).with('https://example.test', hash_excluding(:body)).and_return(response)
 
-      expect(described_class.new(action).send(:execute_webhook)[:success]).to be(true)
+      expect(reserved_service(action).send(:execute_webhook)[:success]).to be(true)
     end
 
     it 'rejects unsupported webhook methods before making a request' do
@@ -155,7 +160,7 @@ RSpec.describe ScheduledActions::ExecutorService do
                                        scheduled_for: 1.hour.from_now,
                                        payload: { webhook_url: "http://127.0.0.1:#{port}/", webhook_method: 'GET' })
 
-      described_class.new(action).send(:execute_webhook)
+      reserved_service(action).send(:execute_webhook)
       acceptor.join
 
       expect(accepted.size).to eq(1)
@@ -222,7 +227,7 @@ RSpec.describe ScheduledActions::ExecutorService do
     action.update_column(:scheduled_for, 1.minute.ago)
     late = described_class.new(action)
     allow(late).to receive(:execute_action) do
-      ScheduledAction.where(id: action.id).update_all(status: 'executing', updated_at: 1.second.from_now)
+      ScheduledAction.where(id: action.id).update_all(status: 'executing', execution_attempt: action.execution_attempt + 1)
       { success: false, error: 'late failure' }
     end
     expect(ScheduledActionsProcessorJob).not_to receive(:set)
@@ -239,7 +244,7 @@ RSpec.describe ScheduledActions::ExecutorService do
                                      action_type: 'send_message', scheduled_for: 1.hour.from_now,
                                      payload: { content: 'Legacy body' })
 
-    expect(described_class.new(action).send(:execute_send_message)[:success]).to be(true)
+    expect(reserved_service(action).send(:execute_send_message)[:success]).to be(true)
     expect(conversation.messages.order(:created_at).last.content).to eq('Legacy body')
   end
 
@@ -251,18 +256,24 @@ RSpec.describe ScheduledActions::ExecutorService do
       Conversation.create!(inbox: inbox, contact: contact, contact_inbox: contact_inbox)
     end
 
-    it 'completes after a saved message raises after save and records one message' do
+    it 'completes after a committed message raises and the reply job is enqueued once' do
       conversation = conversation_for(contact)
       action = ScheduledAction.create!(created_by: user.id, contact: contact, conversation: conversation,
                                        action_type: 'send_message', scheduled_for: 1.hour.from_now,
                                        payload: { content: 'Single delivery' })
       action.update_column(:scheduled_for, 1.minute.ago)
-      allow_any_instance_of(Message).to receive(:save!).and_wrap_original do |original, *args|
-        original.call(*args)
-        raise 'after commit callback failed'
-      end
+      service = described_class.new(action)
+      lock_calls = 0
+      allow(service).to receive(:with_execution_lock).and_wrap_original do |original, &block|
+        result = original.call(&block)
+        lock_calls += 1
+        raise 'after commit callback failed' if lock_calls == 1
 
-      described_class.new(action).execute
+        result
+      end
+      expect(SendReplyJob).to receive(:perform_later).once.and_call_original
+
+      service.execute
 
       expect(action.reload.status).to eq('completed')
       expect(conversation.messages.where(content: 'Single delivery').count).to eq(1)

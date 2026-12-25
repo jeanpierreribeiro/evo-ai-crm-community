@@ -94,6 +94,7 @@ class ScheduledAction < ApplicationRecord
 
   validate :scheduled_for_cannot_be_in_past, on: :create
   validate :at_least_one_target_present
+  validate :conversation_belongs_to_contact
 
   # Scopes
   scope :for_deal, ->(deal_id) { where(deal_id: deal_id) }
@@ -222,6 +223,13 @@ class ScheduledAction < ApplicationRecord
   end
 
   private
+
+  def conversation_belongs_to_contact
+    return unless conversation_id.present? && contact_id.present?
+    return if conversation&.contact_id == contact_id
+
+    errors.add(:conversation_id, 'must belong to the contact')
+  end
 
   def scheduled_for_cannot_be_in_past
     return unless scheduled_for.present? && scheduled_for < Time.current

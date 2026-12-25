@@ -22,13 +22,21 @@ RSpec.describe ScheduledActionsProcessorJob do
                               payload: { webhook_url: 'https://example.test', webhook_method: 'POST' } }.merge(attrs))
   end
 
-  it 'ignores a queued retry whose expected retry count is stale' do
-    scheduled_action = action(status: 'failed', retry_count: 2, max_retries: 3)
+  it 'ignores a queued retry whose expected execution attempt is stale' do
+    scheduled_action = action(status: 'failed', retry_count: 2, max_retries: 3, execution_attempt: 2)
     expect(HTTParty).not_to receive(:post)
 
     described_class.perform_now(scheduled_action.id, 1)
 
     expect(scheduled_action.reload.status).to eq('failed')
+  end
+
+  it 'runs a retry with the current execution attempt and increments it' do
+    scheduled_action = action(status: 'failed', retry_count: 1, max_retries: 3, execution_attempt: 4)
+    response = Struct.new(:success?, :code, :body).new(true, 200, 'ok')
+    expect(HTTParty).to receive(:post).once.and_return(response)
+    described_class.perform_now(scheduled_action.id, 4)
+    expect(scheduled_action.reload).to have_attributes(status: 'completed', execution_attempt: 5)
   end
 
   it 'accepts a legacy one argument job without retrying a failed action' do
@@ -68,7 +76,7 @@ RSpec.describe ScheduledActionsProcessorJob do
     described_class.perform_now
 
     expect(scheduled_action.reload).to have_attributes(status: 'failed', retry_count: 4,
-                                                       error_message: 'Execução interrompida')
+                                                       error_message: 'Execução interrompida; a ação pode ter sido enviada. Confira antes de tentar de novo.')
   end
 
   it 'does not automatically retry a webhook read timeout' do

@@ -16,7 +16,10 @@ RSpec.describe ScheduledActions::ExecutorService, 'create_task' do
   def scheduled_task(payload)
     action = ScheduledAction.create!(created_by: user.id, contact: contact, action_type: 'create_task',
                                      scheduled_for: 1.hour.from_now, payload: payload)
-    described_class.new(action).send(:execute_create_task)
+    action.update_column(:scheduled_for, 1.minute.ago)
+    service = described_class.new(action)
+    service.send(:reserve_execution, nil)
+    service.send(:execute_create_task)
   end
 
   it 'fails clearly when there is no active business' do
@@ -50,5 +53,39 @@ RSpec.describe ScheduledActions::ExecutorService, 'create_task' do
 
     expect(scheduled_task(task_title: 'Call')).to include(success: true)
     expect(PipelineTask.last.pipeline_item_id).to eq(item.id)
+  end
+
+  it 'does not use a private pipeline belonging to another user, with or without an explicit id' do
+    owner = User.create!(name: 'Other owner', email: "owner-#{SecureRandom.hex(4)}@example.com")
+    pipeline = Pipeline.create!(name: SecureRandom.uuid, pipeline_type: 'sales', created_by: owner, visibility: :private)
+    stage = PipelineStage.create!(pipeline: pipeline, name: 'Lead', position: 1)
+    item = PipelineItem.create!(pipeline: pipeline, pipeline_stage: stage, contact: contact)
+
+    expect { scheduled_task(task_title: 'Call', pipeline_item_id: item.id) }.not_to change(PipelineTask, :count)
+    expect { scheduled_task(task_title: 'Call') }.not_to change(PipelineTask, :count)
+  end
+
+  it 'does not create a task when access is revoked after scheduling' do
+    item = create_item(contact: contact)
+    action = ScheduledAction.create!(created_by: user.id, contact: contact, action_type: 'create_task',
+                                     scheduled_for: 1.hour.from_now, payload: { task_title: 'Call', pipeline_item_id: item.id })
+    item.pipeline.update!(visibility: :private, created_by: User.create!(name: 'Other', email: "other-#{SecureRandom.hex(4)}@example.com"))
+    action.update_column(:scheduled_for, 1.minute.ago)
+    expect { described_class.new(action).execute }.not_to change(PipelineTask, :count)
+    expect(action.reload.status).to eq('failed')
+  end
+
+  it 'does not create a task after the reservation is swept' do
+    item = create_item(contact: contact)
+    action = ScheduledAction.create!(created_by: user.id, contact: contact, action_type: 'create_task',
+                                     scheduled_for: 1.hour.from_now, payload: { task_title: 'Call', pipeline_item_id: item.id })
+    action.update_column(:scheduled_for, 1.minute.ago)
+    service = described_class.new(action)
+    allow(service).to receive(:resolve_task_pipeline_item).and_wrap_original do |original|
+      result = original.call
+      action.update_columns(status: 'failed')
+      result
+    end
+    expect { service.execute }.not_to change(PipelineTask, :count)
   end
 end

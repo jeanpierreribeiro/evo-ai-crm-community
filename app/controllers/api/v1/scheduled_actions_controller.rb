@@ -45,7 +45,7 @@ class Api::V1::ScheduledActionsController < Api::V1::BaseController
       end
     end
 
-    if @scheduled_action.save
+    if task_target_visible?(@scheduled_action) && @scheduled_action.save
       success_response(
         data: ScheduledActionSerializer.serialize(@scheduled_action),
         message: 'Scheduled action created successfully',
@@ -77,9 +77,14 @@ class Api::V1::ScheduledActionsController < Api::V1::BaseController
       elsif @scheduled_action.failed? && !future_scheduled_for_param?
         result = :invalid_schedule
       else
-        attrs = scheduled_action_update_params
+        attrs = scheduled_action_update_params.to_h
+        if attrs.key?('contact_id') && attrs['contact_id'] != @scheduled_action.contact_id
+          attrs['conversation_id'] = nil
+        end
         attrs = attrs.merge(status: 'scheduled', retry_count: 0, error_message: nil) if @scheduled_action.failed?
-        result = @scheduled_action.update(attrs) ? :ok : :invalid
+        attrs['execution_attempt'] = @scheduled_action.execution_attempt + 1
+        @scheduled_action.assign_attributes(attrs)
+        result = task_target_visible?(@scheduled_action) && @scheduled_action.save ? :ok : :invalid
       end
     end
     return scheduled_action_error('ACTION_NOT_EDITABLE', 'Scheduled action cannot be edited', 422) if result == :not_editable
@@ -125,7 +130,8 @@ class Api::V1::ScheduledActionsController < Api::V1::BaseController
       if !@scheduled_action.failed?
         outcome = :not_retryable
       else
-        @scheduled_action.update!(status: 'scheduled', retry_count: 0, error_message: nil)
+        @scheduled_action.update!(status: 'scheduled', retry_count: 0, error_message: nil,
+                                  execution_attempt: @scheduled_action.execution_attempt + 1)
         outcome = :ok
       end
     end
@@ -179,6 +185,15 @@ class Api::V1::ScheduledActionsController < Api::V1::BaseController
   end
 
   private
+
+  def task_target_visible?(action)
+    item_id = action.payload.is_a?(Hash) && action.payload['pipeline_item_id']
+    return true unless action.action_type == 'create_task' && item_id.present?
+    return true if PipelineItem.where(id: item_id, pipeline_id: policy_scope(Pipeline).select(:id)).exists?
+
+    action.errors.add(:payload, 'business is not visible')
+    false
+  end
 
   def set_scheduled_action
     @scheduled_action = ScheduledAction.find(params[:id])
