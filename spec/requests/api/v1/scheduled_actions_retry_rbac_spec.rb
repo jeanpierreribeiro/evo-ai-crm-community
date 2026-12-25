@@ -59,8 +59,9 @@ RSpec.describe 'Scheduled action retry authorization', type: :request do
                                      headers: { 'Accept' => 'application/json' }
 
     expect(response).to have_http_status(:ok)
-    expect(response.body).to include(action.id.to_s)
-    expect(response.body).not_to include(other.id.to_s)
+    # Compara os ids: o número solto no texto da resposta casava por acaso com datas e outros campos.
+    expect(response.parsed_body['data'].pluck('id')).to eq([action.id])
+    expect(other).to be_persisted
   end
 
   it 'lists active businesses linked directly and by conversation with pipeline visibility' do

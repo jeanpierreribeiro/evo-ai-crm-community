@@ -48,6 +48,8 @@
 #
 
 class ScheduledAction < ApplicationRecord
+  self.filter_attributes += %i[idempotency_key idempotency_fingerprint]
+
   # Associations
   belongs_to :contact, optional: true
   belongs_to :conversation, optional: true

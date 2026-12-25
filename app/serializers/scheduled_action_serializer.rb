@@ -21,6 +21,7 @@ module ScheduledActionSerializer
       template_id: scheduled_action.template_id,
       created_by: scheduled_action.created_by,
       retry_count: scheduled_action.retry_count,
+      execution_attempt: scheduled_action.execution_attempt,
       max_retries: scheduled_action.max_retries,
       error_message: scheduled_action.error_message,
       recurrence_type: scheduled_action.recurrence_type,

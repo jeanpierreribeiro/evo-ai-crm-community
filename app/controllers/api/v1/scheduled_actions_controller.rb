@@ -24,6 +24,10 @@ class Api::V1::ScheduledActionsController < Api::V1::BaseController
   end
 
   def create
+    key = request.headers['Idempotency-Key']
+    if !key.nil? && !(1..200).cover?(key.length)
+      return error_response(ApiErrorCodes::VALIDATION_ERROR, 'Invalid Idempotency-Key', status: :unprocessable_entity)
+    end
     @scheduled_action = ScheduledAction.new(scheduled_action_params)
 
     # Set created_by - use current_user if available, otherwise use a system user for service token auth
@@ -45,7 +49,35 @@ class Api::V1::ScheduledActionsController < Api::V1::BaseController
       end
     end
 
-    if task_target_visible?(@scheduled_action) && @scheduled_action.save
+    if key
+      fingerprint = Digest::SHA256.hexdigest(JSON.generate(canonical_idempotency_body(params.require(:scheduled_action).to_unsafe_h)))
+      @scheduled_action.idempotency_key = key
+      @scheduled_action.idempotency_fingerprint = fingerprint
+      # SQL binds include both private fields; silence them for lookup and insert.
+      existing = ActiveRecord::Base.logger.silence do
+        ScheduledAction.find_by(created_by: @scheduled_action.created_by, idempotency_key: key)
+      end
+      return idempotent_response(existing, fingerprint) if existing
+    end
+
+    saved = task_target_visible?(@scheduled_action) && if key
+      begin
+        ActiveRecord::Base.logger.silence do
+          ScheduledAction.transaction(requires_new: true) { @scheduled_action.save }
+        end
+      rescue ActiveRecord::RecordNotUnique
+        existing = ActiveRecord::Base.logger.silence do
+          ScheduledAction.find_by(created_by: @scheduled_action.created_by, idempotency_key: key)
+        end
+        raise unless existing
+
+        return idempotent_response(existing, fingerprint)
+      end
+    else
+      @scheduled_action.save
+    end
+
+    if saved
       success_response(
         data: ScheduledActionSerializer.serialize(@scheduled_action),
         message: 'Scheduled action created successfully',
@@ -61,10 +93,14 @@ class Api::V1::ScheduledActionsController < Api::V1::BaseController
       )
     end
   rescue StandardError => e
-    Rails.logger.error "ScheduledAction creation error: #{e.class} - #{e.message}\n#{e.backtrace.join("\n")}"
+    if key
+      Rails.logger.error "ScheduledAction creation error: #{e.class}"
+    else
+      Rails.logger.error "ScheduledAction creation error: #{e.class} - #{e.message}\n#{e.backtrace.join("\n")}"
+    end
     error_response(
       ApiErrorCodes::INTERNAL_ERROR,
-      e.message,
+      key ? 'Scheduled action creation failed' : e.message,
       status: :internal_server_error
     )
   end
@@ -125,9 +161,14 @@ class Api::V1::ScheduledActionsController < Api::V1::BaseController
   end
 
   def retry
+    if params.key?(:execution_attempt) && !params[:execution_attempt].is_a?(Integer)
+      return error_response(ApiErrorCodes::VALIDATION_ERROR, 'execution_attempt must be an integer', status: :unprocessable_entity)
+    end
     outcome = nil
     @scheduled_action.with_lock do
-      if !@scheduled_action.failed?
+      if params.key?(:execution_attempt) && params[:execution_attempt] != @scheduled_action.execution_attempt
+        outcome = :changed
+      elsif !@scheduled_action.failed?
         outcome = :not_retryable
       else
         @scheduled_action.update!(status: 'scheduled', retry_count: 0, error_message: nil,
@@ -135,9 +176,15 @@ class Api::V1::ScheduledActionsController < Api::V1::BaseController
         outcome = :ok
       end
     end
+    return scheduled_action_error('ACTION_CHANGED', 'Scheduled action has changed', 409) if outcome == :changed
     return scheduled_action_error('ACTION_NOT_RETRYABLE', 'Only failed actions can be retried', 422) if outcome == :not_retryable
 
-    ScheduledActionsProcessorJob.perform_later(@scheduled_action.id)
+    begin
+      job = ScheduledActionsProcessorJob.perform_later(@scheduled_action.id)
+      Rails.logger.error "Scheduled action #{@scheduled_action.id} retry enqueue was aborted; cron will retry" unless job
+    rescue StandardError => e
+      Rails.logger.error "Scheduled action #{@scheduled_action.id} retry enqueue failed (#{e.class}); cron will retry"
+    end
     success_response(data: ScheduledActionSerializer.serialize(@scheduled_action), message: 'Scheduled action queued for retry')
   end
 
@@ -185,6 +232,25 @@ class Api::V1::ScheduledActionsController < Api::V1::BaseController
   end
 
   private
+
+  def canonical_idempotency_body(value)
+    case value
+    when Hash
+      value.keys.sort.each_with_object({}) { |key, result| result[key] = canonical_idempotency_body(value[key]) }
+    when Array
+      value.map { |item| canonical_idempotency_body(item) }
+    else
+      value
+    end
+  end
+
+  def idempotent_response(action, fingerprint)
+    if action.idempotency_fingerprint != fingerprint
+      return scheduled_action_error('IDEMPOTENCY_KEY_REUSED', 'Idempotency-Key was reused with a different body', 409)
+    end
+
+    success_response(data: ScheduledActionSerializer.serialize(action), message: 'Scheduled action retrieved successfully')
+  end
 
   def task_target_visible?(action)
     item_id = action.payload.is_a?(Hash) && action.payload['pipeline_item_id']
