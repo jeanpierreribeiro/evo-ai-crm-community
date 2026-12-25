@@ -252,12 +252,18 @@ module ScheduledActions
       end
 
       enqueued = false
+      enqueue_attempted = false
+      enqueue_error = nil
       subscriber = lambda do |_name, _start, _finish, _id, payload|
         job = payload[:job]
         next unless job.is_a?(SendReplyJob) && job.arguments.first.to_s == @delivery_record.id.to_s
-        next if payload[:exception] || payload[:aborted] || !job.successfully_enqueued?
 
-        enqueued = true
+        enqueue_attempted = true
+        if payload[:exception] || payload[:aborted] || !job.successfully_enqueued?
+          enqueue_error = payload[:exception]&.last || 'Enfileiramento abortado ou não confirmado'
+        else
+          enqueued = true
+        end
       end
       subscription = ActiveSupport::Notifications.subscribe('enqueue.active_job', subscriber)
       begin
@@ -273,6 +279,8 @@ module ScheduledActions
 
       unless enqueued
         begin
+          raise enqueue_error if enqueue_attempted
+
           job = SendReplyJob.perform_later(@delivery_record.id)
           raise 'SendReplyJob was not enqueued' unless job && job.successfully_enqueued?
         rescue StandardError => e
@@ -506,8 +514,21 @@ module ScheduledActions
       scheduled_action.reload
 
       if scheduled_action.can_retry?
-        # Schedule retry
-        ScheduledActionsProcessorJob.set(wait: calculate_retry_delay).perform_later(scheduled_action.id, @execution_attempt)
+        begin
+          job = ScheduledActionsProcessorJob.set(wait: calculate_retry_delay).perform_later(scheduled_action.id, @execution_attempt)
+          raise 'Enfileiramento abortado ou não confirmado' unless job && job.successfully_enqueued?
+        rescue StandardError => e
+          message = "Não foi possível agendar nova tentativa: #{e.message}. Erro original: #{error}"
+          changed = ScheduledAction.where(id: scheduled_action.id, status: 'failed', execution_attempt: @execution_attempt,
+                                          retry_count: scheduled_action.retry_count)
+                                   .update_all(retry_count: scheduled_action.max_retries, error_message: message,
+                                               updated_at: Time.current)
+          if changed == 1
+            scheduled_action.reload
+            notify_failure
+          end
+          return
+        end
         notify_retry
       else
         notify_failure
@@ -542,12 +563,16 @@ module ScheduledActions
       return unless scheduled_action.notify_user_id
 
       ScheduledActions::NotificationService.notify_on_retry(scheduled_action)
+    rescue StandardError => e
+      Rails.logger.error "Retry notification failed for scheduled action #{scheduled_action.id}: #{e.class}: #{e.message}"
     end
 
     def notify_failure
       return unless scheduled_action.notify_user_id
 
       ScheduledActions::NotificationService.notify_on_failure(scheduled_action, scheduled_action.error_message)
+    rescue StandardError => e
+      Rails.logger.error "Failure notification failed for scheduled action #{scheduled_action.id}: #{e.class}: #{e.message}"
     end
 
     def log_execution(result, execution_time_ms, status)

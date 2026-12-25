@@ -265,6 +265,87 @@ RSpec.describe ScheduledActions::ExecutorService, 'regressões RV-1' do
     expect(action.reload.status).to eq('completed')
   end
 
+  it 'não publica outra vez quando a fila aceita a mensagem e perde a resposta' do
+    action = action_for('send_message', { content: 'resposta perdida' }, conversation: conversation,
+                        recurrence_type: 'daily', notify_user_id: user.id)
+    adapter = SendReplyJob.queue_adapter
+    allow(adapter).to receive(:enqueue).and_wrap_original do |original, job|
+      result = original.call(job)
+      raise IOError, 'resposta perdida' if job.is_a?(SendReplyJob)
+
+      result
+    end
+    expect(SendReplyJob).to receive(:perform_later).once.and_call_original
+    expect(ScheduledActions::NotificationService).to receive(:notify_on_failure).once
+    expect(ScheduledActions::NotificationService).not_to receive(:notify_on_success)
+    expect { run(action) }.not_to change { ScheduledAction.where(created_by: user.id).count }
+    expect(action.reload).to have_attributes(status: 'failed', retry_count: action.max_retries, executed_at: nil)
+    expect(action.error_message).to include('pode ter', 'conversa')
+    expect(conversation.messages.where(content: 'resposta perdida').count).to eq(1)
+  end
+
+  it 'não publica novamente quando o enqueue é abortado' do
+    action = action_for('send_message', { content: 'abortado' }, conversation: conversation)
+    abort_enqueue = -> { throw :abort }
+    SendReplyJob.set_callback(:enqueue, :before, abort_enqueue)
+    expect(SendReplyJob).to receive(:perform_later).once.and_call_original
+    run(action)
+    expect(action.reload).to have_attributes(status: 'failed', retry_count: action.max_retries)
+    expect(action.error_message).to include('pode ter')
+  ensure
+    SendReplyJob.skip_callback(:enqueue, :before, abort_enqueue) if abort_enqueue
+  end
+
+  it 'esgota tentativas e avisa falha quando a fila do retry está indisponível' do
+    action = action_for('execute_webhook', { webhook_url: 'https://example.test' }, notify_user_id: user.id)
+    allow(HTTParty).to receive(:post).and_raise(Errno::ECONNREFUSED, 'webhook recusado')
+    allow(ScheduledActionsProcessorJob).to receive(:set).and_raise('Redis indisponível')
+    expect(ScheduledActions::NotificationService).to receive(:notify_on_failure).once
+    expect(ScheduledActions::NotificationService).not_to receive(:notify_on_retry)
+    run(action)
+    expect(action.reload).to have_attributes(status: 'failed', retry_count: action.max_retries)
+    expect(action.error_message).to include('webhook recusado', 'Redis indisponível')
+  end
+
+  it 'esgota tentativas se o enqueue do retry é abortado' do
+    action = action_for('execute_webhook', { webhook_url: 'https://example.test' }, notify_user_id: user.id)
+    allow(HTTParty).to receive(:post).and_raise(Errno::ECONNREFUSED, 'webhook recusado')
+    abort_enqueue = -> { throw :abort }
+    ScheduledActionsProcessorJob.set_callback(:enqueue, :before, abort_enqueue)
+    expect(ScheduledActions::NotificationService).to receive(:notify_on_failure).once
+    run(action)
+    expect(action.reload).to have_attributes(status: 'failed', retry_count: action.max_retries)
+    expect(action.error_message).to include('webhook recusado', 'abortado')
+  ensure
+    ScheduledActionsProcessorJob.skip_callback(:enqueue, :before, abort_enqueue) if abort_enqueue
+  end
+
+  it 'não altera outra tentativa quando a fila do retry falha' do
+    action = action_for('execute_webhook', { webhook_url: 'https://example.test' }, notify_user_id: user.id)
+    allow(HTTParty).to receive(:post).and_raise(Errno::ECONNREFUSED)
+    allow(ScheduledActionsProcessorJob).to receive(:set) do
+      action.reload.update_columns(status: 'scheduled', execution_attempt: action.execution_attempt + 1, retry_count: 0)
+      raise 'Redis indisponível'
+    end
+    expect(ScheduledActions::NotificationService).not_to receive(:notify_on_failure)
+    run(action)
+    expect(action.reload).to have_attributes(status: 'scheduled', execution_attempt: 2, retry_count: 0)
+  end
+
+  %i[notify_on_retry notify_on_failure].each do |notification|
+    it "mantém o estado quando #{notification} levanta erro" do
+      action = action_for('execute_webhook', { webhook_url: 'https://example.test' }, notify_user_id: user.id)
+      action.update_column(:max_retries, 1) if notification == :notify_on_failure
+      allow(HTTParty).to receive(:post).and_raise(Errno::ECONNREFUSED, 'webhook recusado')
+      expect(ScheduledActions::NotificationService).to receive(notification).once.and_raise('aviso indisponível')
+      service = described_class.new(action)
+      expect(service).to receive(:handle_failure).once.and_call_original
+      expect { service.execute }.not_to raise_error
+      expect(action.reload).to have_attributes(status: 'failed', retry_count: 1)
+      expect(action.error_message).to include('webhook recusado')
+    end
+  end
+
   it 'não recria mensagem nem tenta automaticamente quando o enqueue falha' do
     action = action_for('send_message', { content: 'erro de fila' }, conversation: conversation)
     allow(SendReplyJob).to receive(:perform_later).and_raise('fila indisponível')
