@@ -56,6 +56,59 @@ RSpec.describe 'Scheduled actions linked to project tasks', type: :request do
     expect(response.parsed_body.fetch('data').map { |item| item.fetch('id') }).to eq([task_action_id])
   end
 
+  it 'aceita o filtro de tarefa com espaços ao redor do texto' do
+    create_action(base_attrs.merge(task_link))
+
+    get '/api/v1/scheduled_actions', params: { project_task_id: '  task-42  ' },
+                                     headers: { 'Accept' => 'application/json' }
+
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.fetch('data').map { |item| item.fetch('project_task_id') }).to eq(['task-42'])
+  end
+
+  it 'mantém a listagem sem filtro quando project_task_id não é enviado' do
+    create_action(base_attrs.merge(task_link))
+    create_action(base_attrs.merge(task_link, project_task_id: 'another-task'))
+
+    get '/api/v1/scheduled_actions', headers: { 'Accept' => 'application/json' }
+
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.fetch('data').map { |item| item.fetch('project_task_id') })
+      .to contain_exactly('task-42', 'another-task')
+  end
+
+  it 'rejeita project_task_id vazio' do
+    get '/api/v1/scheduled_actions', params: { project_task_id: '' },
+                                     headers: { 'Accept' => 'application/json' }
+
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body.dig('error', 'code')).to eq(ApiErrorCodes::VALIDATION_ERROR)
+  end
+
+  it 'rejeita project_task_id com apenas espaços' do
+    get '/api/v1/scheduled_actions', params: { project_task_id: '   ' },
+                                     headers: { 'Accept' => 'application/json' }
+
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body.dig('error', 'code')).to eq(ApiErrorCodes::VALIDATION_ERROR)
+  end
+
+  it 'rejeita project_task_id em lista' do
+    get '/api/v1/scheduled_actions', params: { project_task_id: ['task-42', 'another-task'] },
+                                     headers: { 'Accept' => 'application/json' }
+
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body.dig('error', 'code')).to eq(ApiErrorCodes::VALIDATION_ERROR)
+  end
+
+  it 'rejeita project_task_id em objeto' do
+    get '/api/v1/scheduled_actions', params: { project_task_id: { id: 'task-42' } },
+                                     headers: { 'Accept' => 'application/json' }
+
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body.dig('error', 'code')).to eq(ApiErrorCodes::VALIDATION_ERROR)
+  end
+
   it 'ignora mudança do vínculo em PATCH, como faz com process_run_id' do
     create_action(base_attrs.merge(task_link))
     action = ScheduledAction.find(response.parsed_body.dig('data', 'id'))

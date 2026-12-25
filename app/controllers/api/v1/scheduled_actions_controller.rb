@@ -7,6 +7,17 @@ class Api::V1::ScheduledActionsController < Api::V1::BaseController
   before_action :authorize_create, only: [:create]
 
   def index
+    if params.key?(:project_task_id)
+      project_task_id = params[:project_task_id]
+      unless project_task_id.is_a?(String) && project_task_id.strip.present?
+        return error_response(
+          ApiErrorCodes::VALIDATION_ERROR,
+          'project_task_id must be a non-empty string',
+          status: :unprocessable_entity
+        )
+      end
+    end
+
     @scheduled_actions = fetch_scheduled_actions
     apply_pagination
     
@@ -301,7 +312,9 @@ class Api::V1::ScheduledActionsController < Api::V1::BaseController
   def fetch_scheduled_actions
     actions = ScheduledAction.all
     actions = actions.where(process_run_id: params[:process_run_id]) if params[:process_run_id].present?
-    actions = actions.where(project_task_id: params[:project_task_id]) if params[:project_task_id].present?
+    if params.key?(:project_task_id)
+      actions = actions.where(project_task_id: params[:project_task_id].strip)
+    end
 
     # Filter by status
     actions = actions.by_status(params[:status]) if params[:status].present?
