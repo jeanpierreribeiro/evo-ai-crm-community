@@ -17,19 +17,27 @@ module ScheduledActions
 
       begin
         start_time = Time.current
-        result = execute_action
+        result = if scheduled_action.creator
+                   execute_action
+                 else
+                   { success: false, error: 'O criador da ação foi removido; a ação não foi executada.', no_retry: true }
+                 end
         execution_time_ms = ((Time.current - start_time) * 1000).to_i
 
         if result[:success]
           begin
-            complete_after_delivery(result, execution_time_ms)
+            if result[:completed]
+              after_delivery(result, execution_time_ms)
+            else
+              complete_after_delivery(result, execution_time_ms)
+            end
           rescue StandardError => e
             Rails.logger.error "Delivery succeeded but completion persistence failed for scheduled action #{scheduled_action.id}: #{e.class}: #{e.message}"
           end
           true
         else
           log_execution(result, execution_time_ms, 'failed')
-          handle_failure(result[:error], uncertain: result[:uncertain])
+          handle_failure(result[:error], uncertain: result[:uncertain], no_retry: result[:no_retry]) unless result[:failure_handled]
           false
         end
       rescue StandardError => e
@@ -73,7 +81,7 @@ module ScheduledActions
       locked = ScheduledAction.find(scheduled_action.id)
       locked.with_lock do
         if locked.status == 'executing' && locked.execution_attempt == @execution_attempt
-          result = yield
+          result = yield locked
         else
           result = { success: false, error: 'Execution no longer owns the action', uncertain: true }
         end
@@ -96,6 +104,10 @@ module ScheduledActions
         return false
       end
 
+      after_delivery(result, execution_time_ms)
+    end
+
+    def after_delivery(result, execution_time_ms)
       scheduled_action.reload
       safely_after_delivery('execution log') { log_execution(result, execution_time_ms, 'completed') }
       safely_after_delivery('next occurrence') { create_next_occurrence_if_recurring }
@@ -109,9 +121,17 @@ module ScheduledActions
       Rails.logger.error "Post-delivery #{operation} failed for scheduled action #{scheduled_action.id}: #{e.class}: #{e.message}"
     end
 
-    def delivery_record_exists?
-      record = @delivery_record
-      record.present? && record.id.present? && record.class.exists?(record.id)
+    def delivery_committed?
+      @delivery_record&.id.present? && @delivery_record.class.exists?(@delivery_record.id) &&
+        ScheduledAction.exists?(id: scheduled_action.id, status: 'completed', execution_attempt: @execution_attempt)
+    end
+
+    def persist_delivery
+      with_execution_lock do |locked|
+        @delivery_record.save!
+        locked.update_columns(status: 'completed', executed_at: Time.current, error_message: nil, updated_at: Time.current)
+        { success: true, completed: true }
+      end
     end
 
     def uncertain_delivery_error?(error)
@@ -241,10 +261,10 @@ module ScheduledActions
       end
       subscription = ActiveSupport::Notifications.subscribe('enqueue.active_job', subscriber)
       begin
-        result = with_execution_lock { @delivery_record.save!; { success: true } }
+        result = persist_delivery
         return result unless result[:success]
       rescue StandardError => e
-        raise unless delivery_record_exists?
+        raise unless delivery_committed?
 
         Rails.logger.warn "Message #{@delivery_record.id} committed with callback error: #{e.class}"
       ensure
@@ -253,18 +273,21 @@ module ScheduledActions
 
       unless enqueued
         begin
-          queued = with_execution_lock do
-            job = SendReplyJob.perform_later(@delivery_record.id)
-            raise 'SendReplyJob was not enqueued' unless job && job.successfully_enqueued?
-
-            { success: true }
-          end
-          return queued unless queued[:success]
+          job = SendReplyJob.perform_later(@delivery_record.id)
+          raise 'SendReplyJob was not enqueued' unless job && job.successfully_enqueued?
         rescue StandardError => e
-          return { success: false, error: "Message saved but delivery job could not be queued: #{e.message}", uncertain: true }
+          error = "A mensagem está na conversa; o envio pode ter ocorrido, mas não foi possível confirmar a fila: #{e.message}"
+          changed = ScheduledAction.where(id: scheduled_action.id, status: 'completed', execution_attempt: @execution_attempt)
+                                   .update_all(status: 'failed', retry_count: scheduled_action.max_retries,
+                                               error_message: error, executed_at: nil, updated_at: Time.current)
+          if changed == 1
+            scheduled_action.reload
+            notify_failure
+          end
+          return { success: false, error: error, failure_handled: true }
         end
       end
-      { success: true, data: { message_id: @delivery_record.id } }
+      { success: true, completed: true, data: { message_id: @delivery_record.id } }
     end
 
     # Get channel-specific configuration
@@ -441,12 +464,12 @@ module ScheduledActions
         created_by: scheduled_action.creator,
         assigned_to_id: assigned_to_id
       )
-      with_execution_lock do
-        @delivery_record.save!
-        { success: true, data: { task_id: @delivery_record.id, title: @delivery_record.title } }
-      end
+      result = persist_delivery
+      return result unless result[:success]
+
+      result.merge(data: { task_id: @delivery_record.id, title: @delivery_record.title })
     rescue StandardError => e
-      return { success: true, data: { persisted: true } } if delivery_record_exists?
+      return { success: true, completed: true, data: { task_id: @delivery_record.id } } if delivery_committed?
 
       { success: false, error: e.message }
     end
@@ -469,8 +492,8 @@ module ScheduledActions
       active_items.first
     end
 
-    def handle_failure(error, uncertain: false)
-      next_count = uncertain ? scheduled_action.max_retries : scheduled_action.retry_count + 1
+    def handle_failure(error, uncertain: false, no_retry: false)
+      next_count = uncertain || no_retry ? scheduled_action.max_retries : scheduled_action.retry_count + 1
       changed = ScheduledAction.where(id: scheduled_action.id, status: 'executing', execution_attempt: @execution_attempt)
                                .update_all(status: 'failed', retry_count: next_count, updated_at: Time.current,
                                            error_message: failure_message(error, uncertain: uncertain))
