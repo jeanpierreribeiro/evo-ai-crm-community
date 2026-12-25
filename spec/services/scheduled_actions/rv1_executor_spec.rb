@@ -29,7 +29,11 @@ RSpec.describe ScheduledActions::ExecutorService, 'regressões RV-1' do
     Message.where(conversation_id: Conversation.where(contact_id: contact.id).select(:id)).delete_all
     Conversation.where(contact_id: contact.id).delete_all
     ContactInbox.where(contact_id: contact.id).delete_all
-    Contact.where(id: contact.id).delete_all
+    # Sem transação, o que sobrasse aqui derrubaria specs que contam todas as linhas.
+    widgets = Channel::WebWidget.where(website_url: 'https://example.test')
+    Inbox.where(channel_type: 'Channel::WebWidget', channel_id: widgets.select(:id)).delete_all
+    widgets.delete_all
+    Contact.where(name: ['RV1 contato', 'Outro']).delete_all
     User.where(id: user.id).delete_all
   end
 
