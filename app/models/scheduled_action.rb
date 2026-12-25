@@ -13,6 +13,9 @@
 #  notification_sent_at :datetime
 #  process_run_id       :string
 #  process_run_step_id  :string
+#  project_task_id        :string
+#  project_task_column_id :string
+#  project_task_column_name :string
 #  payload              :jsonb            not null
 #  recurrence_config    :jsonb
 #  recurrence_type      :string(20)
@@ -97,6 +100,7 @@ class ScheduledAction < ApplicationRecord
   validate :scheduled_for_cannot_be_in_past, on: :create
   validate :at_least_one_target_present
   validate :conversation_belongs_to_contact
+  validate :project_task_link_is_valid
 
   # Scopes
   scope :for_deal, ->(deal_id) { where(deal_id: deal_id) }
@@ -197,6 +201,9 @@ class ScheduledAction < ApplicationRecord
       notify_user_id: notify_user_id,
       process_run_id: process_run_id,
       process_run_step_id: process_run_step_id,
+      project_task_id: project_task_id,
+      project_task_column_id: project_task_column_id,
+      project_task_column_name: project_task_column_name,
       recurrence_type: recurrence_type,
       recurrence_config: recurrence_config
     )
@@ -243,6 +250,16 @@ class ScheduledAction < ApplicationRecord
     return if deal_id.present? || contact_id.present? || conversation_id.present?
 
     errors.add(:base, 'must have at least one target (deal, contact, or conversation)')
+  end
+
+  def project_task_link_is_valid
+    if project_task_id.blank? && (project_task_column_id.present? || project_task_column_name.present?)
+      errors.add(:project_task_id, 'is required when a project task column is provided')
+    end
+
+    return unless project_task_id.present? && process_run_id.present?
+
+    errors.add(:project_task_id, 'cannot be linked with a process run')
   end
 
   def calculate_next_scheduled_time

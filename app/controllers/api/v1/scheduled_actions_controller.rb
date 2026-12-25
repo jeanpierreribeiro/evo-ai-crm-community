@@ -301,6 +301,7 @@ class Api::V1::ScheduledActionsController < Api::V1::BaseController
   def fetch_scheduled_actions
     actions = ScheduledAction.all
     actions = actions.where(process_run_id: params[:process_run_id]) if params[:process_run_id].present?
+    actions = actions.where(project_task_id: params[:project_task_id]) if params[:project_task_id].present?
 
     # Filter by status
     actions = actions.by_status(params[:status]) if params[:status].present?
@@ -343,6 +344,9 @@ class Api::V1::ScheduledActionsController < Api::V1::BaseController
       :conversation_id,
       :process_run_id,
       :process_run_step_id,
+      :project_task_id,
+      :project_task_column_id,
+      :project_task_column_name,
       :action_type,
       :scheduled_for,
       :template_id,
