@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.1].define(version: 2026_08_26_120000) do
+ActiveRecord::Schema[7.1].define(version: 2026_12_25_120000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_stat_statements"
   enable_extension "pg_trgm"
@@ -1174,13 +1174,20 @@ ActiveRecord::Schema[7.1].define(version: 2026_08_26_120000) do
     t.datetime "updated_at", null: false
     t.uuid "notify_user_id"
     t.datetime "notification_sent_at"
+    t.string "process_run_id"
+    t.string "process_run_step_id"
+    t.integer "execution_attempt", default: 0, null: false
+    t.string "idempotency_key"
+    t.string "idempotency_fingerprint"
     t.index ["action_type"], name: "index_scheduled_actions_on_action_type"
     t.index ["contact_id", "status"], name: "idx_scheduled_actions_contact_status"
     t.index ["contact_id"], name: "index_scheduled_actions_on_contact_id"
     t.index ["conversation_id"], name: "index_scheduled_actions_on_conversation_id"
+    t.index ["created_by", "idempotency_key"], name: "index_scheduled_actions_on_creator_and_idempotency_key", unique: true, where: "(idempotency_key IS NOT NULL)"
     t.index ["deal_id", "status"], name: "idx_scheduled_actions_deal_status"
     t.index ["deal_id"], name: "index_scheduled_actions_on_deal_id"
     t.index ["notify_user_id"], name: "index_scheduled_actions_on_notify_user_id"
+    t.index ["process_run_id", "status"], name: "index_scheduled_actions_on_process_run_id_and_status"
     t.index ["scheduled_for"], name: "index_scheduled_actions_on_scheduled_for"
     t.index ["status", "scheduled_for"], name: "idx_scheduled_actions_status_time"
     t.index ["status"], name: "index_scheduled_actions_on_status"
