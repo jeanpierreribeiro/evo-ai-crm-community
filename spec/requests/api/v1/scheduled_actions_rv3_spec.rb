@@ -144,6 +144,52 @@ RSpec.describe 'Scheduled actions RV-3', type: :request do
     expect(ScheduledActionsProcessorJob).to have_received(:perform_later).once
   end
 
+  it 'edita com a versão atual' do
+    date = 2.hours.from_now.change(usec: 0)
+    patch "/api/v1/scheduled_actions/#{action.id}",
+          params: { execution_attempt: 0, scheduled_action: { scheduled_for: date.iso8601, payload: { webhook_url: 'https://novo.example.test' } } }, as: :json
+    expect(response).to have_http_status(:ok)
+    expect(action.reload).to have_attributes(status: 'scheduled', execution_attempt: 1, scheduled_for: date,
+                                             payload: { 'webhook_url' => 'https://novo.example.test' })
+  end
+
+  it 'recusa edição antiga depois de retry aceito e nova falha sem alterar a ação' do
+    allow(ScheduledActionsProcessorJob).to receive(:perform_later).and_return(true)
+    post "/api/v1/scheduled_actions/#{action.id}/retry", params: { execution_attempt: 0 }, as: :json
+    expect(response).to have_http_status(:ok)
+    action.update_columns(status: 'failed', execution_attempt: 2, error_message: 'A entrega pode ter ocorrido')
+    original = action.reload.attributes
+    patch "/api/v1/scheduled_actions/#{action.id}",
+          params: { execution_attempt: 0, scheduled_action: { scheduled_for: 2.hours.from_now.iso8601, payload: { webhook_url: 'https://novo.example.test' } } }, as: :json
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body.dig('error', 'code')).to eq('ACTION_CHANGED')
+    expect(action.reload.attributes).to eq(original)
+  end
+
+  it 'valida o tipo da versão na edição sem alterar a ação' do
+    original = action.attributes
+    patch "/api/v1/scheduled_actions/#{action.id}",
+          params: { execution_attempt: '1.5', scheduled_action: { scheduled_for: 2.hours.from_now.iso8601 } }, as: :json
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(action.reload.attributes).to eq(original)
+  end
+
+  it 'prioriza o conflito de versão sobre as regras de edição' do
+    action.update!(status: 'completed', execution_attempt: 2)
+    original = action.reload.attributes
+    patch "/api/v1/scheduled_actions/#{action.id}", params: { execution_attempt: 0, scheduled_action: {} }, as: :json
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body.dig('error', 'code')).to eq('ACTION_CHANGED')
+    expect(action.reload.attributes).to eq(original)
+  end
+
+  it 'mantém a edição sem versão no nível superior' do
+    date = 2.hours.from_now.change(usec: 0)
+    patch "/api/v1/scheduled_actions/#{action.id}", params: { scheduled_action: { scheduled_for: date.iso8601 } }, as: :json
+    expect(response).to have_http_status(:ok)
+    expect(action.reload).to have_attributes(status: 'scheduled', execution_attempt: 1, scheduled_for: date)
+  end
+
   it 'filtra os campos internos na inspeção do modelo' do
     post '/api/v1/scheduled_actions', params: { scheduled_action: attrs }, headers: headers, as: :json
     record = ScheduledAction.find(response.parsed_body.dig('data', 'id'))

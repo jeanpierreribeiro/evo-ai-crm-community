@@ -106,9 +106,13 @@ class Api::V1::ScheduledActionsController < Api::V1::BaseController
   end
 
   def update
+    return invalid_execution_attempt_response if invalid_execution_attempt?
+
     result = nil
     @scheduled_action.with_lock do
-      if !%w[scheduled failed].include?(@scheduled_action.status)
+      if execution_attempt_changed?
+        result = :changed
+      elsif !%w[scheduled failed].include?(@scheduled_action.status)
         result = :not_editable
       elsif @scheduled_action.failed? && !future_scheduled_for_param?
         result = :invalid_schedule
@@ -123,6 +127,7 @@ class Api::V1::ScheduledActionsController < Api::V1::BaseController
         result = task_target_visible?(@scheduled_action) && @scheduled_action.save ? :ok : :invalid
       end
     end
+    return scheduled_action_error('ACTION_CHANGED', 'Scheduled action has changed', 409) if result == :changed
     return scheduled_action_error('ACTION_NOT_EDITABLE', 'Scheduled action cannot be edited', 422) if result == :not_editable
     return error_response(ApiErrorCodes::VALIDATION_ERROR, 'A future scheduled_for is required', status: :unprocessable_entity) if result == :invalid_schedule
 
@@ -161,12 +166,11 @@ class Api::V1::ScheduledActionsController < Api::V1::BaseController
   end
 
   def retry
-    if params.key?(:execution_attempt) && !params[:execution_attempt].is_a?(Integer)
-      return error_response(ApiErrorCodes::VALIDATION_ERROR, 'execution_attempt must be an integer', status: :unprocessable_entity)
-    end
+    return invalid_execution_attempt_response if invalid_execution_attempt?
+
     outcome = nil
     @scheduled_action.with_lock do
-      if params.key?(:execution_attempt) && params[:execution_attempt] != @scheduled_action.execution_attempt
+      if execution_attempt_changed?
         outcome = :changed
       elsif !@scheduled_action.failed?
         outcome = :not_retryable
@@ -232,6 +236,18 @@ class Api::V1::ScheduledActionsController < Api::V1::BaseController
   end
 
   private
+
+  def invalid_execution_attempt?
+    params.key?(:execution_attempt) && !params[:execution_attempt].is_a?(Integer)
+  end
+
+  def invalid_execution_attempt_response
+    error_response(ApiErrorCodes::VALIDATION_ERROR, 'execution_attempt must be an integer', status: :unprocessable_entity)
+  end
+
+  def execution_attempt_changed?
+    params.key?(:execution_attempt) && params[:execution_attempt] != @scheduled_action.execution_attempt
+  end
 
   def canonical_idempotency_body(value)
     case value
