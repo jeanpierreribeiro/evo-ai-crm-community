@@ -202,9 +202,11 @@ Rails.application.routes.draw do
 
       resources :scheduled_actions, only: [:index, :show, :create, :update, :destroy], controller: 'scheduled_actions' do
         collection do
+          get :task_targets
           get 'by_deal/:deal_id', action: :by_deal, as: :by_deal
           get 'by_contact/:contact_id', action: :by_contact, as: :by_contact
         end
+        post :retry, on: :member
       end
 
       resources :agents, only: [:index, :create, :update, :destroy], controller: 'agents' do

@@ -20,5 +20,9 @@ class ScheduledActionPolicy < ApplicationPolicy
   def destroy?
     @user.administrator? || @user.agent?
   end
+
+  def retry?
+    update?
+  end
 end
 

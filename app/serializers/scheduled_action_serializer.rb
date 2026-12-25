@@ -11,6 +11,8 @@ module ScheduledActionSerializer
       deal_id: scheduled_action.deal_id,
       contact_id: scheduled_action.contact_id,
       conversation_id: scheduled_action.conversation_id,
+      process_run_id: scheduled_action.process_run_id,
+      process_run_step_id: scheduled_action.process_run_step_id,
       action_type: scheduled_action.action_type,
       status: scheduled_action.status,
       scheduled_for: scheduled_action.scheduled_for&.iso8601,

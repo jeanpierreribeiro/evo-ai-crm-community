@@ -11,6 +11,8 @@
 #  executed_at          :datetime
 #  max_retries          :integer          default(3)
 #  notification_sent_at :datetime
+#  process_run_id       :string
+#  process_run_step_id  :string
 #  payload              :jsonb            not null
 #  recurrence_config    :jsonb
 #  recurrence_type      :string(20)
@@ -37,6 +39,7 @@
 #  index_scheduled_actions_on_notify_user_id   (notify_user_id)
 #  index_scheduled_actions_on_scheduled_for    (scheduled_for)
 #  index_scheduled_actions_on_status           (status)
+#  index_scheduled_actions_on_process_run_id_and_status (process_run_id,status)
 #
 # Foreign Keys
 #
@@ -188,7 +191,9 @@ class ScheduledAction < ApplicationRecord
       template_id: template_id,
       created_by: created_by,
       max_retries: max_retries,
-      journey_session_id: journey_session_id,
+      notify_user_id: notify_user_id,
+      process_run_id: process_run_id,
+      process_run_step_id: process_run_step_id,
       recurrence_type: recurrence_type,
       recurrence_config: recurrence_config
     )
@@ -231,16 +236,12 @@ class ScheduledAction < ApplicationRecord
   end
 
   def calculate_next_scheduled_time
-    case recurrence_type
-    when 'daily'
-      scheduled_for + 1.day
-    when 'weekly'
-      scheduled_for + 1.week
-    when 'monthly'
-      scheduled_for + 1.month
-    else
-      nil
-    end
+    interval = { 'daily' => 1.day, 'weekly' => 1.week, 'monthly' => 1.month }[recurrence_type]
+    return unless interval
+
+    next_time = scheduled_for + interval
+    next_time += interval while next_time <= Time.current
+    next_time
   end
 end
 

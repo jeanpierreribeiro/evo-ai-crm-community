@@ -1,8 +1,9 @@
 # frozen_string_literal: true
 
 class Api::V1::ScheduledActionsController < Api::V1::BaseController
-  before_action :set_scheduled_action, only: [:show, :update, :destroy]
+  before_action :set_scheduled_action, only: [:show, :update, :destroy, :retry]
   before_action :check_authorization, only: [:update, :destroy]
+  before_action :check_retry_permission!, only: [:retry]
   before_action :authorize_create, only: [:create]
 
   def index
@@ -69,7 +70,22 @@ class Api::V1::ScheduledActionsController < Api::V1::BaseController
   end
 
   def update
-    if @scheduled_action.update(scheduled_action_update_params)
+    result = nil
+    @scheduled_action.with_lock do
+      if !%w[scheduled failed].include?(@scheduled_action.status)
+        result = :not_editable
+      elsif @scheduled_action.failed? && !future_scheduled_for_param?
+        result = :invalid_schedule
+      else
+        attrs = scheduled_action_update_params
+        attrs = attrs.merge(status: 'scheduled', retry_count: 0, error_message: nil) if @scheduled_action.failed?
+        result = @scheduled_action.update(attrs) ? :ok : :invalid
+      end
+    end
+    return scheduled_action_error('ACTION_NOT_EDITABLE', 'Scheduled action cannot be edited', 422) if result == :not_editable
+    return error_response(ApiErrorCodes::VALIDATION_ERROR, 'A future scheduled_for is required', status: :unprocessable_entity) if result == :invalid_schedule
+
+    if result == :ok
       success_response(
         data: ScheduledActionSerializer.serialize(@scheduled_action),
         message: 'Scheduled action updated successfully'
@@ -78,13 +94,19 @@ class Api::V1::ScheduledActionsController < Api::V1::BaseController
       error_response(
         ApiErrorCodes::VALIDATION_ERROR,
         'Scheduled action validation failed',
-        details: @scheduled_action.errors
+        details: @scheduled_action.errors,
+        status: :unprocessable_entity
       )
     end
   end
 
   def destroy
-    @scheduled_action.mark_as_cancelled!
+    editable = false
+    @scheduled_action.with_lock do
+      editable = %w[scheduled failed].include?(@scheduled_action.status)
+      @scheduled_action.update!(status: 'cancelled') if editable
+    end
+    return scheduled_action_error('ACTION_NOT_EDITABLE', 'Scheduled action cannot be cancelled', 422) unless editable
     
     success_response(
       data: nil,
@@ -95,6 +117,37 @@ class Api::V1::ScheduledActionsController < Api::V1::BaseController
       ApiErrorCodes::INTERNAL_ERROR,
       e.message
     )
+  end
+
+  def retry
+    outcome = nil
+    @scheduled_action.with_lock do
+      if !@scheduled_action.failed?
+        outcome = :not_retryable
+      else
+        @scheduled_action.update!(status: 'scheduled', retry_count: 0, error_message: nil)
+        outcome = :ok
+      end
+    end
+    return scheduled_action_error('ACTION_NOT_RETRYABLE', 'Only failed actions can be retried', 422) if outcome == :not_retryable
+
+    ScheduledActionsProcessorJob.perform_later(@scheduled_action.id)
+    success_response(data: ScheduledActionSerializer.serialize(@scheduled_action), message: 'Scheduled action queued for retry')
+  end
+
+  def task_targets
+    contact = Contact.find_by(id: params[:contact_id])
+    return error_response('CONTACT_NOT_FOUND', 'Contact not found', status: :not_found) unless contact
+
+    visible_pipelines = policy_scope(Pipeline).active
+    items = PipelineItem.active.left_joins(:conversation).joins(:pipeline)
+                        .where(pipeline_id: visible_pipelines.select(:id))
+                        .where('pipeline_items.contact_id = :contact_id OR conversations.contact_id = :contact_id', contact_id: contact.id)
+    data = items.includes(:pipeline, :pipeline_stage).distinct.map do |item|
+      { pipeline_item_id: item.id, pipeline_id: item.pipeline_id, pipeline_name: item.pipeline.name,
+        stage_name: item.pipeline_stage&.name }
+    end
+    success_response(data: data)
   end
 
   def by_deal
@@ -135,6 +188,12 @@ class Api::V1::ScheduledActionsController < Api::V1::BaseController
     authorize @scheduled_action
   end
 
+  def check_retry_permission!
+    authorize @scheduled_action, :retry?
+  rescue Pundit::NotAuthorizedError
+    error_response(ApiErrorCodes::FORBIDDEN, 'You are not authorized to retry this action', status: :forbidden)
+  end
+
   # Authorized in a before_action (not inside #create) so the policy denial
   # surfaces as an authorization error instead of being swallowed by the
   # action's own rescue StandardError and reported as a 500.
@@ -144,6 +203,7 @@ class Api::V1::ScheduledActionsController < Api::V1::BaseController
 
   def fetch_scheduled_actions
     actions = ScheduledAction.all
+    actions = actions.where(process_run_id: params[:process_run_id]) if params[:process_run_id].present?
 
     # Filter by status
     actions = actions.by_status(params[:status]) if params[:status].present?
@@ -184,6 +244,8 @@ class Api::V1::ScheduledActionsController < Api::V1::BaseController
       :deal_id,
       :contact_id,
       :conversation_id,
+      :process_run_id,
+      :process_run_step_id,
       :action_type,
       :scheduled_for,
       :template_id,
@@ -196,43 +258,26 @@ class Api::V1::ScheduledActionsController < Api::V1::BaseController
 
   def scheduled_action_update_params
     params.require(:scheduled_action).permit(
+      :contact_id,
+      :action_type,
       :scheduled_for,
       :max_retries,
+      :recurrence_type,
       payload: {},
       recurrence_config: {}
     )
   end
 
-  def scheduled_action_json(action)
-    {
-      id: action.id,
-      deal_id: action.deal_id,
-      contact_id: action.contact_id,
-      conversation_id: action.conversation_id,
-      action_type: action.action_type,
-      status: action.status,
-      scheduled_for: action.scheduled_for,
-      executed_at: action.executed_at,
-      payload: action.payload,
-      template_id: action.template_id,
-      created_by: action.created_by,
-      retry_count: action.retry_count,
-      max_retries: action.max_retries,
-      error_message: action.error_message,
-      recurrence_type: action.recurrence_type,
-      recurrence_config: action.recurrence_config,
-      time_until_execution: action.time_until_execution,
-      formatted_time_until: action.formatted_time_until,
-      overdue: action.overdue?,
-      can_retry: action.can_retry?,
-      creator: action.creator ? {
-        id: action.creator.id,
-        name: action.creator.name,
-        email: action.creator.email
-      } : nil,
-      created_at: action.created_at,
-      updated_at: action.updated_at
-    }
+  def scheduled_action_error(code, message, status)
+    error_response(code, message, status: status)
   end
+
+  def future_scheduled_for_param?
+    value = scheduled_action_update_params[:scheduled_for]
+    value.present? && Time.zone.parse(value.to_s)&.future?
+  rescue ArgumentError, TypeError
+    false
+  end
+
 end
 
